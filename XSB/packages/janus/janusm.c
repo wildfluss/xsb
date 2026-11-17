@@ -642,7 +642,6 @@ DllExport int init_python() {
   if(!Py_IsInitialized()) {
     const char *pylib = getenv( "PYTHON_LIBRARY" );
     if (pylib) {
-      printf("pylib is: %s\n",pylib); fflush(stdout);
 #ifdef WIN_NT
       LoadLibrary(pylib);
 #else
@@ -695,13 +694,10 @@ void janus_python_error() {
   prolog_term error_value = p2p_new(CTXT);
   char *trace_text = "No Python traceback found.\n";
   PyObject *tb_module = NULL, *tb_list = NULL, *sep = NULL, *tb_joined = NULL;
-  if (!convert_pyObj_prObj(pyValue, &error_value, 0) ) {
-    prolog_term error_value1 = p2p_new(CTXT);
-    const  char *result = PyUnicode_AsUTF8(pyValueRepr);		
-    c2p_string(CTXTc (char *) result, error_value1);
-    error_value = error_value1;
-  }
-
+  /* An error term must own a copied description, not a borrowed pyObj pointer
+   * into an exception whose traceback is about to be released. */
+  const char *value_text = pyValueRepr ? PyUnicode_AsUTF8(pyValueRepr) : NULL;
+  c2p_string(CTXTc (char *)(value_text ? value_text : "Python exception"),error_value);
   /* Use Python's traceback module so this works across newer Python versions. */
   tb_module = PyImport_ImportModule("traceback");
   if (tb_module) {
@@ -722,13 +718,28 @@ void janus_python_error() {
   }
   if (PyErr_Occurred()) PyErr_Clear();
 
-  xsb_library_error_vargs(CTXTc "python_error",(char *) PyUnicode_AsUTF8(ptypeRepr),
-			  error_value,trace_text);
-
+  /* The XSB throw longjmps out of this C frame. Copy diagnostics before
+   * releasing every owned Python reference, including the fetched traceback
+   * whose frames can otherwise retain arbitrary callback resources. */
+  char type_text[MAXBUFSIZE];
+  char traceback_text[MAXBUFSIZE];
+  const char *type_utf8 = ptypeRepr ? PyUnicode_AsUTF8(ptypeRepr) : NULL;
+  snprintf(type_text, sizeof(type_text), "%s", type_utf8 ? type_utf8 : "Python exception");
+  snprintf(traceback_text, sizeof(traceback_text), "%s", trace_text);
   Py_XDECREF(tb_joined);
   Py_XDECREF(sep);
   Py_XDECREF(tb_list);
   Py_XDECREF(tb_module);
+  Py_XDECREF(ptypeRepr);
+  Py_XDECREF(pyValueRepr);
+  Py_XDECREF(ptype);
+  Py_XDECREF(pyValue);
+  Py_XDECREF(ptraceback);
+  PyErr_Clear();
+
+  /* Traceback text is data, not a printf format string. */
+  xsb_library_error_vargs(CTXTc "python_error",type_text,error_value,
+                          "%s",traceback_text);
 }
 
 PyObject *get_module(Cell mod) {
