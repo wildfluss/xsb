@@ -1,16 +1,16 @@
 \chapter{Multi-Threaded Programming in XSB} \label{chap:threads}
 \index{multi-threading|(}
 
-id with Version 3.0, XSB supports the use of POSIX threads to
-perform separable computations, and in certain cases to parallelize
-them.  POSIX threads have a simple and clear API, and are available on
-all Unixes and by using open-source libraries, on Windows as well (see
+With Version 3.0, XSB supports the use of POSIX threads to perform
+separable computations, and in certain cases to parallelize them.
+POSIX threads have a simple and clear API, and are available on all
+Unixes and by using open-source libraries, on Windows as well (see
 Section~\ref{sec:mt-windows} to configure under Windows).  This
 chapter introduces how to program with threads in XSB through a series
-of examplesi sections discuss performance aspects of our
-implementation as well as describing relevant predicates.  A general
-knowledge of multi-threaded programming is assumed, such as can be
-found in \cite{LewB98,Bute97}.
+of examples, after which, several sections discuss performance aspects
+of our implementation as well as describing relevant predicates.  A
+general knowledge of multi-threaded programming is assumed, such as
+can be found in \cite{LewB98,Bute97}.
 
 \section{Getting Started with Multi-Threading}
 %
@@ -67,14 +67,14 @@ happening may be seen a little more easily by executing the command
 {\tt ?- thread\_create((sleep(1),writeln('hello world')),Id)} 
 \end{center} 
 %
-In this case the interpreter reports that {\tt F} is bound to a thread
+In this case the interpreter reports that {\tt Id} is bound to a thread
 id, then about a second later {\tt writeln/1} is executed.  
 
 The simple ``hello world'' program illustrates a couple of points.
 First, it is easy to create a thread in XSB and have that thread do
 work.  Second, it can be tricky to coordinate actions among threads.
 We'll explore these two themes in more detail, but first suppose we
-are determined to extend out multi-threaded program so that it
+are determined to extend our multi-threaded program so that it
 produces good output.  One way to do this is to {\em join}
 $T_{prompt}$ and $T_{child}$ as follows 
 %
@@ -91,7 +91,7 @@ In this case, as soon as $T_{prompt}$ has issued a command to create
 $T_{child}$, it executes {\tt thread\_join/2}.  This latter predicate
 makes a system call to the underlying operating system to suspend
 $T_{prompt}$ until $T_{child}$ has exited.  {\tt thread\_join/2}
-returns a status term indicating whether the goal to thread {\tt Id}
+returns a status term indicating whether the goal of thread {\tt Id}
 succeeded, failed, exited with an error term, or was cancelled (in
 this case {\tt Id} succeeded).
 
@@ -172,10 +172,10 @@ reason for this is that if dozens or hundreds of threads are running
 concurrently, shared dynamic code becomes an expensive synchronization
 point.  Code for shared predicates must be more heavily mutexed than
 code for private predicates.  In the case of dynamic code, XSB does
-not always immediately reclaim the space of retracted clause, to avoid
-the possibility of some computation backtracking into a clause that
-has been reclaimed.  Rather, (like most Prologs), XSB may decide to
-garbage collect the space of the retracted clauses at a later time.
+not always immediately reclaim the space of a retracted clause, to
+avoid the possibility of some computation backtracking into a clause
+that has been reclaimed.  Rather, (like most Prologs), XSB may decide
+to garbage collect the space of the retracted clauses at a later time.
 While clause garbage collection is simple enough to implement for a
 single thread, garbage collecting clauses for shared dynamic
 predicates is difficult to do when multiple threads are active.
@@ -186,7 +186,7 @@ reclaiming space when multiple threads are active: from the engine's
 perspective garbage collection is no different than in the sequential
 case.  Thus one set of reasons for making dynamic predicates private
 by default are based on efficiency~\footnote{Future versions may offer
-  more powerful garbage collectors for shared predicates.}.
+more powerful garbage collectors for shared predicates.}.
 
 The second reason for making dynamic predicates thread-private by
 default is semantic.  Suppose thread $T_1$ starts a tabled computation
@@ -293,15 +293,15 @@ Reclamation of thread status information may be contrasted to that of
 thread-specific data structures such as stacks.  Upon normal or
 exceptional termination of $T_{dead}$, any memory automatically
 allocated in the process of initializing $T_{dead}$'s, or executing
-its goal -- including stacks, private dynamic code, private tables is
-reclaimed.  In addition, any mutexes held by $T_{dead}$, are released.
-On the other hand, XSB-specific {\em status} information about threads
-follows the Pthread model: by default, error information is available
-when joining a joinable thread, but not otherwise~\footnote{This
-  behavior can, of course, be overridden by embedding goals within
-  {\tt catch/3} and handling errors separately, or simply by adding a
-  default user error handler: see Chapter~\ref{chap:exception} for
-  details.}.
+its goal -- including stacks, private dynamic code, or private tables
+is reclaimed.  In addition, any mutexes held by $T_{dead}$, are
+released.  On the other hand, XSB-specific {\em status} information
+about threads follows the Pthread model: by default, error information
+is available when joining a joinable thread, but not
+otherwise~\footnote{This behavior can, of course, be overridden by
+embedding goals within {\tt catch/3} and handling errors separately,
+or simply by adding a default user error handler: see
+Chapter~\ref{chap:exception} for details.}.
 
 \begin{example}
 Suppose the goal 
@@ -388,31 +388,31 @@ section are fully described in Section~\ref{sec:mt-threading}.
 
 \section{Prolog Message Queues}
 %
-\index{message queues}
-While Prolog predicates can communicate through shared dynamic code
-and tables, message queues provide a useful mechanism for one thread
-to pass a command to another or to synchronize on the return of data.
-A Prolog message queue contains an arbitrary Prolog Term, and
-unification may be used to obtain a term from a queue.  More
-specifically, when a producer writes $Term$ into a queue, the term is
-copied into the queue so that no binding are shared between $Term$ and
-the producer's stacks.  $Term$ may include structures or lists and
-need not be bound, and any variable bindings within $Term$ are
-preserved.  When a consumer $T_{cons}$ accesses the queue it provides
-a goal $G$ and traverses the queue until it finds a term in the queue
-that unifies with $G$.  If $T_{cons}$ finds a term in the queue that
-unifies with $G$, it removes it from the queue and continues in its
-computation.  If there is no term in the queue that unifies with $G$,
-$T_{cons}$ will suspend until at least one other term is added to the
-queue.  When it awakens it will retraverse the queue from the
-beginning to find a term that unifies with $G$~\footnote{Note that
-  this traversal is necessary since the position of $T_{cons}$ may in
-  the queue may not be valid due to the addition and deletion of terms
-  by other threads.}.  Because of the behavior of message queues, it
-is usually good programming practice to ensure that terms written into
-the queue will unify with the goals of consumers.  This can usually be
-done by abstracting a consumers goal (say to a variable, {\tt X}) or
-by splitting one ``multiplexed'' queue into two separate queues.
+\index{message queues} While Prolog predicates can communicate through
+shared dynamic code and tables, message queues provide a useful
+mechanism for one thread to pass a command to another or to
+synchronize on the return of data.  A Prolog message queue contains an
+arbitrary Prolog Term, and unification may be used to obtain a term
+from a queue.  More specifically, when a producer writes $Term$ into a
+queue, the term is copied into the queue so that no bindings are
+shared between $Term$ and the producer's stacks.  $Term$ may include
+structures or lists and need not be bound, and any variable bindings
+within $Term$ are preserved.  When a consumer $T_{cons}$ accesses the
+queue it provides a goal $G$ and traverses the queue until it finds a
+term in the queue that unifies with $G$.  If $T_{cons}$ finds a term
+in the queue that unifies with $G$, it removes it from the queue and
+continues in its computation.  If there is no term in the queue that
+unifies with $G$, $T_{cons}$ will suspend until at least one other
+term is added to the queue.  When it awakens it will retraverse the
+queue from the beginning to find a term that unifies with
+$G$~\footnote{Note that this traversal is necessary since the position
+of $T_{cons}$ in the queue may not be valid due to the addition and
+deletion of terms by other threads.}.  Because of the behavior of
+message queues, it is usually good programming practice to ensure that
+terms written into the queue will unify with the goals of consumers.
+This can usually be done by abstracting a consumer's goal (say to a
+variable, {\tt X}) or by splitting one ``multiplexed'' queue into two
+separate queues.
 
 A Prolog message queue can be {\em public} or {\em private}: a public
 message queue can have any number of readers and writers.  In
@@ -422,7 +422,7 @@ following example illustrates how to use private message queues:
 %
 \begin{verbatim}
 test_private:- 
-     thread_id(Tid),
+     thread_self(Tid),
      thread_create(child(Tid),Id),
      thread_get_message('Mom Im home'(ChildId)),
      thread_send_message(ChildId,'Im in the kitchen'),
@@ -434,19 +434,19 @@ child(Parent):-
      thread_get_message('Im in the kitchen').
 \end{verbatim}
 %
-If {\tt ?- test} is called by $T_{parent}$, it will obtain its own
-thread id, create a new thread $T_{child}$ to execute {\tt child/1},
-wait for a message that $T_{child}$ is operational using {\tt
-  thread\_get\_message/1}, send a message to $T_{child}$ using {\tt
+If {\tt ?- test\_private} is called by $T_{parent}$, it will obtain
+its own thread id, create a new thread $T_{child}$ to execute {\tt
+  child/1}, wait for a message that $T_{child}$ is operational using
+{\tt thread\_get\_message/1}, send a message to $T_{child}$ using {\tt
   thread\_send\_message/2} and then wait for $T_{child}$ to terminate.
-  When it is created, $T_{child}$ immediately sends a message to its
-  parent, waits for a message back from its parent, and terminates.
+When it is created, $T_{child}$ immediately sends a message to its
+parent, waits for a message back from its parent, and terminates.
 %
 
 It is illustrative to compare 
 \begin{verbatim}
 test_public:- 
-     message_queue_create(Qid)
+     message_queue_create(Qid),
      thread_create(child(Qid),Id),
      thread_get_message(Qid,'Mom Im home'(ChildQ)),
      thread_send_message(ChildQ,'Im in the kitchen'),
@@ -496,7 +496,7 @@ cancellation error, which causes it to clean up its mutexes, memory,
 private tables and dynamic code, and then exit.
 
 Thread cancellation is just a special case of Prolog thread
-signalling, in which one thread can signl another thread to interrupt
+signalling, in which one thread can signal another thread to interrupt
 what it is doing and execute a goal~\footnote{Prolog thread signalling
   should be distinguished from signalling at the OS level where
   functions such as {\tt pthread\_kill()} or {\tt kill()} are used.}.  The
@@ -529,13 +529,13 @@ queue (there are no public signal queues).  In XSB, threads handle
 Prolog signal interrupts (including cancellation messages) at the same
 time as attributed variable interruptions.  This means that Prolog
 signal interrupts will be handled very quickly if SLG-WAM code is
-being executed.  On the other hand, if a thread executing a built-in
-to, e.g. waiting on a mutex, the thread may be immediately awakened to
+being executed.  On the other hand, if a thread executing a built-in,
+e.g. waiting on a mutex, the thread may be immediately awakened to
 process the signal, but not always: if a thread is waiting for input
 on a stream or socket, the thread may not handle the signal interrupt
 until the input is received.  Furthermore, in a very few critical
-sections of code, thread signal handling may be distabled.  However,
-the thread is guarenteed to handle the signal interrupt or
+sections of code, thread signal handling may be disabled.  However,
+the thread is guaranteed to handle the signal interrupt or
 cancellation message very shortly after it finishes the built-in.
 
 So, while thread cancellation and signalling is useful, it must be
@@ -554,7 +554,7 @@ single-threaded engine.  Times for single-threaded execution of Prolog
 or tabled programs range from about 10--20\% slower to 10--20\% {\em
   faster} for the multi-threaded engine compared to the
 single-threaded engine.  Speedups for running multiple threads on
-multiple processors depends heavily on the applications run and on the
+multiple processors depend heavily on the applications run and on the
 underlying operating system.
 
 The size of a given thread may be a consideration for multi-threaded
@@ -562,10 +562,10 @@ applications, especially on a 32-bit platform (the multi-threaded
 engine has been tested on both 32-bit and 64-bit platforms).  Each
 thread has an area of thread-private variables that are ``global'' to
 its own virtual machine.  This area, called the {\em thread context},
-which accounts for about 4 Kbytes of space.  Much larger are the
-various stacks used by the threads for tabled and Prolog execution.
-Almost all of XSB's memory areas are fully expandable, and the initial
-size of the execution stacks may be set explicitly as options in {\tt
+accounts for about 4 Kbytes of space.  Much larger are the various
+stacks used by the threads for tabled and Prolog execution.  Almost
+all of XSB's memory areas are fully expandable, and the initial size
+of the execution stacks may be set explicitly as options in {\tt
   thread\_create/3}.  Explicitly setting a default thread stack size
 for an XSB thread to be smaller than the default process stack size
 may be useful for applications that have a large number of
@@ -613,8 +613,8 @@ fooo\=foo\=foo\=foo\=fooooooooooooooooooooooooooooooo\=ooooooooooooo\=\kill
 \> \> socket\_bind($SockFD$, $XSBport$),\\
 \> \> socket\_listen($SockFD$,Q\_LENGTH),\\
 \> \> thread\_create( server\_loop($SockFD$), Id, [] ),\\
-\> \> assert( server\_id($Iden$) ),\\
-\> \> thread\_join( $Iden$ ).\\
+\> \> assert( server\_id($Id$) ),\\
+\> \> thread\_join( $Id$ ).\\
 \\
 \> server\_loop($SockFD$) :-\\
 \> \> socket\_accept($SockFD$, $SockClient$),\\
@@ -645,11 +645,11 @@ fooo\=foo\=foo\=foo\=fooooooooooooooooooooooooooooooo\=ooooooooooooo\=\kill
 \label{fig:ex-server}
 \end{figure}
 
-Figure~\ref{fig:ex-primes}!la
+Figure~\ref{fig:ex-primes}
  uses a multi-threaded execution model to
 compute a series of prime numbers in parallel~\footnote{This example
   was inspired by a similar example for multi-threaded computation of
-  primes in from Logtalk~\cite{log-man}}, The master thread partitions
+  primes from Logtalk~\cite{log-man}}, The master thread partitions
 the work and creates two worker threads.  The worker threads each
 compute its portion of the interval and return their results to the
 master through a message queue.
@@ -657,11 +657,11 @@ master through a message queue.
 Notice how the \texttt{primes/2} predicate uses difference lists to
 avoid the use of the append predicate\footnote{For a description on
   how to program with difference lists see a Prolog programming text,
-  such as\cite{StSh86}).}, and while threads don't share variables,
+  such as \cite{StSh86}).}, and while threads don't share variables,
 the bindings of the terms in the messages are correctly handled,
 allowing Prolog's unification to assume its full power.  Although only
 two threads are used, the program could easily be extended to use an
-arbitrary number of threads
+arbitrary number of threads.
 
 \begin{figure}
 \begin{center}
@@ -719,7 +719,7 @@ multi-threaded engine has been tested using the Win32 pthreads
 interface, available via {\tt http://sourceware.org/pthreads-win32},
 but other libraries may also work, including Pthread library included
 with Cygwin.  To install the sourceware library, let {\tt \$XSBENV} be
-the parent directory of {\tt \$XSBDIR} the root directory of XSB --
+the parent directory of {\tt \$XSBDIR}, the root directory of XSB,
 i.e. {\tt \$XSBENV} is the directory into which XSB is installed.
 
 \begin{itemize}
@@ -727,7 +727,7 @@ i.e. {\tt \$XSBENV} is the directory into which XSB is installed.
   extract it into {\tt \$XSBENV}\\pthreads.  Add
   \verb|$XSBENV\pthreads\Pre-built\lib| to your system path
 
-\item To configure with windows enter the commands: 
+\item To configure with Windows enter the commands: 
 \begin{verbatim}
 sh configure --enable-mt --with-wind \
 --with-includes='c:\XSBSYS\XSBENV\pthreads\Pre-built\include \
@@ -738,7 +738,7 @@ makexsb_wind
 Note that the Unix {\tt sh} shell must be available in order to
 reconfigure.
 
-\item To configure with cygwin enter the commands:
+\item To configure with Cygwin enter the commands:
 \begin{verbatim}
 sh configure --enable-mt \
   --with-includes='/cygdrive/c/XSBSYS/XSBENV/pthreads/Pre-built/include' \
@@ -906,7 +906,7 @@ id or an alias; {\tt ExitDesignators} must be uninstantiated.  The
 action of the predicate is to suspend $T$ until all of the threads
 denoted by {\tt Threads\_or\_aliases} have exited.  At this time, any
 remaining resources for the threads in {\tt ThreadIds} will have been
-reclaimed.  Upon success {\tt ExitDesignators} is either a the thread
+reclaimed.  Upon success {\tt ExitDesignators} is either the thread
 status of the associated thread (see page~\pageref{page:thread-status}) 
 or a list of such elements.  
 
@@ -924,7 +924,7 @@ or a list of such elements.
 %
 \item 	{\tt ExitDesignators} is not a variable
 \bi
-\item 	{\tt type\_error(variable,ExitDesignatorst)}
+\item 	{\tt type\_error(variable,ExitDesignators)}
 \ei
 %
 \item   {\tt ThreadId} does not correspond to a valid thread
@@ -1011,20 +1011,20 @@ all resources will be reclaimed upon its exit.  The thread denoted by
 \standarditem{thread\_cancel(+Thread\_or\_Alias)}
 {thread\_cancel/1}
 %
-Cancels the XSB thread denoted by {\tt Thread\_or\_Alias}.  The cancellation
-does not use Pthread cancellation mechanisms, rather it uses XSB's
-interrupt mechanism to set {\tt Thread\_or\_Alias}'s interrupt
-vector~\footnote{This interrupt vector is checked upon every it is
-  checked on every SLG-WAM {\sf call} and {\sf execute} instruction.}.
-When this interrupt vector is checked, {\tt Thread\_or\_Alias} will throw a
-thread cancellation error, which can be caught within {\tt Thread\_or\_Alias}
-like any other error.  However, the default behavior is for {\tt
-  Thread\_or\_Alias} to exit with an exit ball indicating that it has been
-cancelled.  
+Cancels the XSB thread denoted by {\tt Thread\_or\_Alias}.  The
+cancellation does not use Pthread cancellation mechanisms, rather it
+uses XSB's interrupt mechanism to set {\tt Thread\_or\_Alias}'s
+interrupt vector~\footnote{This interrupt vector is checked upon every
+SLG-WAM {\sf call} and {\sf execute} instruction.}.  When this
+interrupt vector is checked, {\tt Thread\_or\_Alias} will throw a
+thread cancellation error, which can be caught within {\tt
+  Thread\_or\_Alias} like any other error.  However, the default
+behavior is for {\tt Thread\_or\_Alias} to exit with an exit ball
+indicating that it has been cancelled.
 
 As noted above, an executing thread that is cancelled will exit very
 shortly after the {\tt thread\_cancel/1} predicate is called.  Blocked
-threads, however, are not always guarenteed to exit when cancelled.
+threads, however, are not always guaranteed to exit when cancelled.
 Currently a blocked thread may be cancelled
 %
 \begin{itemize}
@@ -1039,7 +1039,8 @@ On the other hand, a blocked thread may not be cancelled while it is
 waiting to read from a stream or waiting for a mutex.
 
 During critical operations a thread may want to prevent itself from
-being cancelled.  This can be done by If {\tt ?- thread\_cancel(T)} is
+being cancelled.  This can be done by calling {\tt
+  thread\_disable\_cancel/0}. If {\tt ?- thread\_cancel(T)} is
 called for a thread {\tt T} for which cancelling has been disabled,
 {\tt T} will be cancelled immediately after {\tt T} re-enables
 cancellation through calling the predicate {\tt
@@ -1152,8 +1153,8 @@ If {\tt ThreadOrAlias} is instantiated, unifies {\tt Property} with
 current properties of the thread that unify with {\tt Property}; if
 {\tt ThreadOrAlias} is a variable, backtracks through all the current
 threads whose properties unify with {\tt Property}.  Note that there
-is no guarantee that that the information returned will be valid, due
-to concurrency issues.
+is no guarantee that the information returned will be valid, due to
+concurrency issues.
 
 Currently {\tt Property} can have the form 
 \bi
@@ -1167,7 +1168,7 @@ Currently {\tt Property} can have the form
 \ei
 
 {\bf Example:} The following predicate may be used to clear resources
-from the thread table, although due to concurreny reasons, non-running
+from the thread table, although due to concurrency reasons, non-running
 threads may remain in the thread table after this predicate
 terminates.
 \begin{verbatim}
@@ -1267,7 +1268,7 @@ number of terms in the queue, and for aliases of the queue.
 %
 \bi
 \item {\tt max\_terms(N)}: create queue so that it can contain at most
-  {\tt N} terms before writes to the queue block.  If not specified,
+p  {\tt N} terms before writes to the queue block.  If not specified,
   the default size is used.  This default can be queried and altered
   at run time via the Prolog flag {\tt queue\_max\_terms}.
   (cf. Section~\ref{State}).  If the flag {\tt queue\_max\_terms} is
@@ -1309,7 +1310,7 @@ number of terms in the queue, and for aliases of the queue.
 \ei
 \ei
 
-\standarditem{message\_queue\_detroy(+Queue\_or\_Alias)}
+\standarditem{message\_queue\_detsroy(+Queue\_or\_Alias)}
 {message\_queue\_destroy/1}
 %
 Destroys a public message queue with alias or id {\tt
@@ -1446,7 +1447,7 @@ Acts as {\tt thread\_peek\_message/2}, but on a thread's private queue.
 %
 \index{mutexes!user defined}
 
-Usually, running multi-threaded evaluations does not requre a user to
+Usually, running multi-threaded evaluations does not require a user to
 set any mutexes -- necessary mutexes are handled by XSB itself (we
 hope), and programs can often be written so that user-level locking is
 unnecessary.  However, under certain conditions, locking is useful or
@@ -1475,7 +1476,7 @@ only in rare cases when {\tt with\_mutex/2} is not applicable.
 \begin{description}
 \standarditem{with\_mutex(+Mutex,?Goal)}{with\_mutex/2}
 %
-Locks a current mutex or alias{\tt Mutex}, executes {\tt Goal}
+Locks a current mutex or alias {\tt Mutex}, executes {\tt Goal}
 deterministically, then unlocks {\tt Mutex}.  If {\tt Goal} leaves
 choice-points, these are destroyed.  {\tt Mutex} is unlocked
 regardless of whether {\tt Goal} succeeds, fails or raises an
@@ -1491,7 +1492,7 @@ mutex has been successfully unlocked.
 %
 \item 	{\tt Mutex} is not a mutex id or alias
 \bi
-\item 	{\tt domain\_error(mutex\_or\_alias,Mutex\_or\_Alias)}
+\item 	{\tt domain\_error(mutex\_or\_alias, Mutex\_or\_Alias)}
 \ei
 %
 \item 	{\tt Mutex} is not associated with a current mutex.
@@ -1576,7 +1577,7 @@ with any memory it uses.
 %
 \item 	{\tt Mutex} is not a mutex id or alias
 \bi
-\item 	{\tt domain\_error(mutex\_or\_alias,Mutex\_or\_Alias)}
+\item 	{\tt domain\_error(mutex\_or\_alias, Mutex\_or\_Alias)}
 \ei
 %
 \item 	{\tt Mutex} is not associated with a current mutex.
@@ -1609,7 +1610,7 @@ fails or raises an exception.
 %
 \item 	{\tt Mutex} is not a mutex id or alias
 \bi
-\item 	{\tt domain\_error(mutex\_or\_alias,Mutex\_or\_Alias)}
+\item 	{\tt domain\_error(mutex\_or\_alias, Mutex\_or\_Alias)}
 \ei
 %
 \item 	{\tt Mutex} is not associated with a current mutex.
@@ -1663,7 +1664,7 @@ thread that locked {\tt Mutex}.
 %
 \item 	{\tt Mutex} is not a mutex id or alias
 \bi
-\item 	{\tt domain\_error(mutex\_or\_alias,Mutex\_or\_Alias)}
+\item 	{\tt domain\_error(mutex\_or\_alias, Mutex\_or\_Alias)}
 \ei
 %
 \item 	{\tt Mutex} is not associated with a current mutex.
@@ -1684,11 +1685,11 @@ current thread.  It has no error cases.
 \standarditem{mutex\_property(?MutexOrAlias,?Property)}
 {mutex\_property/2}
 %
-If {\tt MutexOrAlias} is instantiated, unifies {\tt Property} with current
-properties of the mutex; if {\tt MutexOrAlias} is a variable, backtracks
-through all the current mutexes whose properties unify with {\tt
-  Property}.  Note that there is no guarantee that that the
-information returned will be valid, due to concurrency issues.
+If {\tt MutexOrAlias} is instantiated, unifies {\tt Property} with
+current properties of the mutex; if {\tt MutexOrAlias} is a variable,
+backtracks through all the current mutexes whose properties unify with
+{\tt Property}.  Note that there is no guarantee that the information
+returned will be valid, due to concurrency issues.
 
 Currently {\tt Property} can have the form 
 \bi
