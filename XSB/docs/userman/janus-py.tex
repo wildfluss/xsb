@@ -1106,6 +1106,19 @@ goal.  The Prolog goal invoked is automatically closed after iterating
 through all solutions, or when an explicit {\tt jns.close\_query()} is
 called.  See Section~\ref{sec:nd-query} for examples of its use.
 
+The iterator objects returned by \texttt{query()} and \texttt{apply()} also
+provide \texttt{close()}.  Explicit closure runs Prolog cleanup, is idempotent,
+and leaves the iterator exhausted.  An unstarted iterator can be closed without
+executing its goal.  An obsolete iterator does not close or resume a later
+query after the earlier query was closed through \texttt{close\_query()}.
+Dropping an iterator also attempts cleanup; explicit closure is preferable for
+predictable resource lifetime.  Only one iterator query may be open at a time.
+
+The legacy explicit \texttt{query.next()} method preserves its binding-only
+answer shape and returns \texttt{None} at exhaustion.  The iterator protocol,
+including \texttt{next(query)}, reports the configured truth values and raises
+\texttt{StopIteration} at exhaustion.  Uncaught Prolog and Python callback
+errors raise Python \texttt{Exception}; they are not logical failure results.
 \stdpymoditem{close\_query()}{close\_prolog\_goal()} Closes a
 Prolog goal that was opened by {\tt jns.apply()} or {\tt jns.query()}.
 
