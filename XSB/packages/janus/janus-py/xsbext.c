@@ -28,6 +28,13 @@ void printPlgTerm(prolog_term term2);
 void pPO(PyObject *obj1);
 
 static int query_arity = 0;
+/* Identity belongs to the native query, not a Python iterator's lifetime. */
+static unsigned long query_generation = 0;
+static int python_query_open = 0;
+static PyObject *px_query_token(PyObject *self, PyObject *args) {
+  if (!python_query_open) Py_RETURN_NONE;
+  return PyLong_FromUnsignedLong(query_generation);
+}
 static PyObject *px_init(PyObject *self,PyObject *args);
 static PyObject *px_close(PyObject *self,PyObject *args);
 static PyObject *px_cmd(PyObject *self,PyObject *args);
@@ -82,6 +89,7 @@ extern CPtr darwinDelayregHack;
 //-------------------------------------------------
 
 static PyMethodDef XsbMethods[] = {
+    {"_query_token", px_query_token, METH_NOARGS, "Identity of the open Python query"},
   //    {"printPyObj", printPyObj, METH_VARARGS, "Print Python Obj from C"},
     {"init", px_init, METH_NOARGS, "Init XSB"},
     {"close", px_close, METH_NOARGS, "Close XSB"},
@@ -160,6 +168,7 @@ static PyObject *px_init(PyObject *self,PyObject *args) {
 }
 
 static PyObject *px_close(PyObject *self,PyObject *args) {
+  python_query_open = 0;
   xsb_close();
   return PyLong_FromLong(0);
 		
@@ -294,8 +303,7 @@ static PyObject *px_qdet(PyObject *self,PyObject *args,PyObject *kwargs) {
   xsb(CTXTc XSB_EXECUTE,0,0);
   if (ccall_error_thrown(CTXT))  {
     PyErr_SetString(PyExc_Exception,xsb_get_error_message(CTXT));
-    Py_INCREF(Py_None);
-    return Py_None;
+    return NULL;
   }
   else {
     if (is_var(reg_term(CTXTc 1))) {
@@ -310,8 +318,7 @@ static PyObject *px_qdet(PyObject *self,PyObject *args,PyObject *kwargs) {
 	snprintf(message,200,"Query to XSB failed for goal %s:%s(...)\n",
 		 p2c_string(p2p_arg(return_pr, 1)),p2c_string(p2p_arg(return_pr, 2)));
 	PyErr_SetString(PyExc_Exception,message);
-	Py_INCREF(Py_None);
-	return Py_None;
+    return NULL;
       }
     }
     else {
@@ -356,6 +363,10 @@ static PyObject *var_bindings_to_dict(prolog_term pBind) {
 static PyObject *px_string_first(PyObject *self,PyObject *args) {
   size_t tuplesize = PyTuple_Size(args);
   size_t heap_offset;
+  if (python_query_open) {
+    PyErr_SetString(PyExc_RuntimeError,"a Janus query is already open; close it before starting another");
+    return NULL;
+  }
   reset_ccall_error(CTXT);
   ensurePyXSBStackSpace(CTXTc args);
   prolog_term return_pr = p2p_new();
@@ -376,10 +387,11 @@ static PyObject *px_string_first(PyObject *self,PyObject *args) {
   xsb_query_save(4);
   p2p_unify(reg_term(CTXTc 1),new_call);
   int rcode = xsb_query(CTXT);
+  python_query_open = (rcode == XSB_SUCCESS);
+  if (python_query_open) ++query_generation;
   if (ccall_error_thrown(CTXT))  {
     PyErr_SetString(PyExc_Exception,xsb_get_error_message(CTXT));
-    Py_INCREF(Py_None);
-    return Py_None;
+    return NULL;
   } else {
     if (is_var(reg_term(CTXTc 1))) {
 	PyObject *pydict = PyDict_New();
@@ -404,18 +416,19 @@ static PyObject *px_string_first(PyObject *self,PyObject *args) {
   static PyObject *px_string_next(PyObject *self,PyObject *args) {
   size_t heap_offset;
   int rcode;
+  if (!python_query_open) Py_RETURN_NONE;
   reset_ccall_error(CTXT);
   //  ensurePyXSBStackSpace(CTXTc args);
   //  prolog_term return_pr = p2p_new();
   CPtr gl_bot = (CPtr)glstack.low;
   get_reg_offsets;
   rcode = xsb_next(CTXT);
+  if (rcode != XSB_SUCCESS) python_query_open = 0;
   //  printf("rcode %d\n",rcode);
-  if (!rcode) {
-    if (ccall_error_thrown(CTXT))  {
+  if (!rcode || rcode == XSB_ERROR || ccall_error_thrown(CTXT)) {
+    if (rcode == XSB_ERROR || ccall_error_thrown(CTXT)) {
       PyErr_SetString(PyExc_Exception,xsb_get_error_message(CTXT));
-      Py_INCREF(Py_None);
-      return Py_None;
+      return NULL;
     } else {
       if (is_var(reg_term(CTXTc 1))) {
 	query_arity = 0;
@@ -467,8 +480,7 @@ static PyObject *px_once(PyObject *self,PyObject *args) {
   int rcode = xsb_query(CTXT);
   if (ccall_error_thrown(CTXT))  {
     PyErr_SetString(PyExc_Exception,xsb_get_error_message(CTXT));
-    Py_INCREF(Py_None);
-    return Py_None;
+    return NULL;
   } else {
     if (is_var(reg_term(CTXTc 1))) {
       PyObject *pydict = PyDict_New();
@@ -501,6 +513,10 @@ static PyObject *px_first(PyObject *self,PyObject *args) {
   size_t tuplesize = PyTuple_Size(args);
   size_t heap_offset;
   int rcode;
+  if (python_query_open) {
+    PyErr_SetString(PyExc_RuntimeError,"a Janus query is already open; close it before starting another");
+    return NULL;
+  }
   reset_ccall_error(CTXT);
   ensurePyXSBStackSpace(CTXTc args);
   prolog_term return_pr = p2p_new();
@@ -527,13 +543,14 @@ if (gl_bot != (CPtr)glstack.low) {
  // printf("rt 1-1 %p %p\n",reg_term(1),&new_call);
  p2p_unify(reg_term(CTXTc 1),new_call);
  rcode = xsb_query(CTXT);
+  python_query_open = (rcode == XSB_SUCCESS);
+  if (python_query_open) ++query_generation;
  //  printf("rcode %d\n",rcode);
   //  c2p_int(CTXTc 0,reg_term(CTXTc 3));  /* set command for calling a goal */
   //  xsb(CTXTc XSB_EXECUTE,0,0);
   if (ccall_error_thrown(CTXT))  {
     PyErr_SetString(PyExc_Exception,xsb_get_error_message(CTXT));
-    Py_INCREF(Py_None);
-    return Py_None;
+    return NULL;
   } else {
     if (is_var(reg_term(CTXTc 1))) {
       PyObject *pydict = PyDict_New();
@@ -560,6 +577,7 @@ if (gl_bot != (CPtr)glstack.low) {
 static PyObject *px_next(PyObject *self,PyObject *args) {
   size_t heap_offset;
   int rcode;
+  if (!python_query_open) Py_RETURN_NONE;
   reset_ccall_error(CTXT);
   //  ensurePyXSBStackSpace(CTXTc args);
   //  prolog_term return_pr = p2p_new();
@@ -569,11 +587,11 @@ static PyObject *px_next(PyObject *self,PyObject *args) {
   //  p2p_unify(reg_term(CTXTc 1),new_call);
 
   rcode = xsb_next(CTXT);
-  if (!rcode) {
-    if (ccall_error_thrown(CTXT))  {
+  if (rcode != XSB_SUCCESS) python_query_open = 0;
+  if (!rcode || rcode == XSB_ERROR || ccall_error_thrown(CTXT)) {
+    if (rcode == XSB_ERROR || ccall_error_thrown(CTXT)) {
       PyErr_SetString(PyExc_Exception,xsb_get_error_message(CTXT));
-      Py_INCREF(Py_None);
-      return Py_None;
+      return NULL;
     } else {
       if (is_var(reg_term(CTXTc 1))) {
 	PyObject *pydict = PyDict_New();
@@ -655,8 +673,7 @@ static PyObject *px_comp(PyObject *self,PyObject *args,PyObject *kwargs) {
   xsb(CTXTc XSB_EXECUTE,0,0);
   if (ccall_error_thrown(CTXT))  {
     PyErr_SetString(PyExc_Exception,xsb_get_error_message(CTXT));
-    Py_INCREF(Py_None);
-    return Py_None;
+    return NULL;
   } else {
     if (is_var(reg_term(CTXTc 1))) {
       //      return PyLong_FromLong(PYFALSE);
@@ -714,9 +731,7 @@ static PyObject *px_cmd(PyObject *self,PyObject *args) {
   //  printf("before conv: "); printPlgTerm(new_call);
   if (ccall_error_thrown(CTXT)) {
     PyErr_SetString(PyExc_Exception,xsb_get_error_message(CTXT));
-    //    printf("Error: %s\n",xsb_get_error_message(CTXT));
-    Py_INCREF(Py_None);
-    return Py_None;
+    return NULL;
     } else {
     PyObject *tv;
     if (is_var(reg_term(CTXTc 1))) {  
@@ -732,11 +747,11 @@ static PyObject *px_cmd(PyObject *self,PyObject *args) {
 }
 
 PyObject *px_close_query(PyObject *self,PyObject *args) {
+  python_query_open = 0;
   int rcode = xsb_close_query();
   if (rcode == XSB_ERROR) {
     PyErr_SetString(PyExc_Exception,xsb_get_error_message(CTXT));
-    Py_INCREF(Py_None);
-    Py_RETURN_NONE;
+    return NULL;
   }
   else {
     Py_INCREF(Py_None);

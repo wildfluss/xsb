@@ -1,4 +1,5 @@
 from .xsbext import *
+from .xsbext import _query_token
 #import xsbext as jns
 import sys
 import time
@@ -39,83 +40,93 @@ UNDEFINED = 2
 def query_once(TermString,inputs={},truth_vals=PLAIN_TRUTHVALS):
     return(jns_query_once(TermString,inputs,truth_vals))
 
-class apply:
+class _QueryIterator:
+    """One owner of the native query; external close invalidates that ownership."""
 
-    first_time = True
-    query_args = None
+    def __init__(self):
+        self._started = False
+        self._closed = False
+        self._token = None
 
-    def __init__(self, *args):
-        """Create from query and inputs as with janus.once()"""
-        self.query_args = args
-        self.first_time = True
-#        print(self.query_args)
     def __iter__(self):
-        """Implement iter protocol"""
         return self
+
     def __next__(self):
-        """Implement iter protocol. Returns a dict as with janus.once()"""
-        if (self.first_time):
-            self.first_time = False
-            return jns_first(*self.query_args)
-        else:
-            rc = jns_next()
-            if rc == None:
-                raise StopIteration()
+        if self._closed:
+            raise StopIteration()
+        if self._started and self._token != _query_token():
+            self._closed = True
+            raise StopIteration()
+        try:
+            if not self._started:
+                self._started = True
+                result = self._first()
+                self._token = _query_token()
             else:
-                return rc      
-    def __del__(self):
-        """Close the Prolog query"""
+                result = self._more()
+        except BaseException:
+            self._closed = True
+            raise
+        if result is None:
+            self._closed = True
+            raise StopIteration()
+        if _query_token() is None:
+            self._closed = True
+        return result
+
     def next(self):
-        if (self.first_time):
-            self.first_time = False
-            return jns_first(*self.query_args)
-        else:
-            return jns_next()
+        # Keep the legacy explicit .next() convention: None at exhaustion.
+        try:
+            return next(self)
+        except StopIteration:
+            return None
+
     def close(self):
-        """Explicitly close the query."""
-#        close_query(self)
-#        swipl.close_query(self.state)
+        if not self._closed:
+            self._closed = True
+            if self._token is not None and self._token == _query_token():
+                close_query()
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:
+            # Interpreter shutdown may already have cleared module globals.
+            pass
+
+
+class apply(_QueryIterator):
+    def __init__(self, *args):
+        super().__init__()
+        self.query_args = args
+
+    def _first(self):
+        return jns_first(*self.query_args)
+
+    def _more(self):
+        return jns_next()
+
 
 # ================ Query  ================
-class query:
-    
-    first_time = True
-    query_args = None
-    truthvals = None
-    
-    def __init__(self, *args,inputs={},truth_vals=PLAIN_TRUTHVALS):
-        """Create from query and inputs as with janus.once()"""
+class query(_QueryIterator):
+    def __init__(self, *args, inputs={}, truth_vals=PLAIN_TRUTHVALS):
+        super().__init__()
         self.query_args = args
         self.keyword_args = inputs
         self.truthvals = truth_vals
-        self.first_time = True
-    def __iter__(self):
-        """Implement iter protocol"""
-        return self
-    def __next__(self):
-        """Implement iter protocol. Returns a dict as with janus.once()"""
-        if (self.first_time):
-            self.first_time = False
-            #            return jns_string_first(*self.query_args)
-            return jns_string_first(*self.query_args,self.keyword_args,self.truthvals)
-        else:
-            rc = jns_string_next(*self.query_args,self.keyword_args,self.truthvals)
-#            rc = jns_string_next(*self)
-            if rc == None:
-                raise StopIteration()
-            else:
-                return rc      
-    def __del__(self):
-        """Close the Prolog query"""
+
     def next(self):
-        if (self.first_time):
-            self.first_time = False
-            return jns_string_first(*self.query_args,self.keyword_args)
-        else:
-            return jns_string_next()
-    def close(self):
-        """Explicitly close the query."""
-#        swipl.close_query(self.state)
+        result = super().next()
+        # Preserve the legacy explicit .next() binding shape. The iterator
+        # protocol remains the interface for configured truth values.
+        if result is not None and result.get("truth") is not False:
+            result.pop("truth", None)
+        return result
+    def _first(self):
+        return jns_string_first(*self.query_args, self.keyword_args, self.truthvals)
+
+    def _more(self):
+        return jns_string_next(*self.query_args, self.keyword_args, self.truthvals)
 
 # Notice the blank line above. Code should continue on this line.
 # ================ Utils  ================

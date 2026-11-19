@@ -266,6 +266,8 @@ get_sys_error_description(error(permission_error(Op,Obj_type,Culprit),Msg),
 %	                 ' is not ',RepType,')] ', Msg) .
 get_sys_error_description(error(representation_error(RepType),Msg), ExceptionDesc) :- 
 	ExceptionDesc = ('++Error[XSB/Runtime/P]: [Representation (not ',RepType,')] ', Msg) .
+get_sys_error_description(error(python_error(Type,Value),Msg), ExceptionDesc) :-
+	ExceptionDesc = ('++Error[XSB/Runtime/P]: [Python (',Type,': ',Value,')] ', Msg).
 get_sys_error_description(error(resource_error(Flag),Msg), ExceptionDesc) :- 
 	ExceptionDesc = ('++Error[XSB/Runtime/P]: [Resource (',Flag,')] ', Msg) .
 get_sys_error_description(error(SyntaxError,Msg), ExceptionDesc) :-

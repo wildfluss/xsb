@@ -1,0 +1,18 @@
+:- export callback_error/0, caught_error/0, prolog_error/0, answers/1,
+          next_error/1, plain_answers/1, caught_value/1, identity/1.
+:- import py_func/3 from janus.
+:- import call_cleanup/2 from standard.
+callback_error :- py_func(janus_lifecycle,fail(),_).
+caught_error :- catch(callback_error,error(python_error(_,_),_),true).
+prolog_error :- throw(janus_lifecycle_prolog_error).
+answers(X) :-
+    py_func(janus_lifecycle,acquire(),Token),
+    call_cleanup(plain_answers(X),py_func(janus_lifecycle,release(Token),_)).
+plain_answers(1).
+plain_answers(2).
+next_error(1).
+next_error(_) :- callback_error.
+
+caught_value(Value) :- catch(callback_error,error(python_error(_,Value),_),true).
+
+identity(I) :- py_func(janus_lifecycle,identity(),I).

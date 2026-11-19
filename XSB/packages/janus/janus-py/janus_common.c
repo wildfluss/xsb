@@ -290,7 +290,7 @@ int convert_prObj_pyObj(CTXTdeclc prolog_term prTerm, PyObject **pyObj) {
     return TRUE;
   }
   else if(isstring(CTXTc (Cell) prTerm)) {
-    if (isnil(prTerm)) {
+    if (is_nil(prTerm)) {
       *pyObj = PyList_New(0);
       return TRUE;
     }
@@ -307,7 +307,7 @@ int convert_prObj_pyObj(CTXTdeclc prolog_term prTerm, PyObject **pyObj) {
     return TRUE;
   }
   //  else if(find_prolog_term_type(CTXTc prTerm) == PYLIST || find_prolog_term_type(CTXTc prTerm) == PYNIL ) {
-  else if (islist(prTerm) || isnil(prTerm) ) {
+  else if (islist(prTerm) || is_nil(prTerm) ) {
     prolog_term argument = prTerm;
     int count = find_length_prolog_list(argument);
     PyObject *pList = PyList_New(count);

@@ -2057,3 +2057,12 @@ language translation and language detection using \janus .
 %%% TeX-master: "manual2"
 %%% End: 
 <
+
+\subsection{Python exceptions and resource cleanup}
+An exception raised by a Python call can be caught in Prolog as
+\texttt{error(python\_error(Type, Value), Context)}.  The value is a copied
+exception description, not a live \texttt{pyObj} reference.  Do not use
+\texttt{py\_dot} or \texttt{py\_free} on this value.  This allows the bridge to
+release the Python exception and traceback without retaining callback resources.
+The context contains formatted traceback information.  An uncaught Python
+exception is an error at the Python host, rather than a failed Prolog query.
