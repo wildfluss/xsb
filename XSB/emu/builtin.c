@@ -33,6 +33,7 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
 #include <errno.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -144,7 +145,8 @@ int mem_flag;
 extern void print_term(FILE *, Cell, byte, long);
 extern int  sys_syscall(CTXTdeclc int);
 extern xsbBool sys_system(CTXTdeclc int);
-extern xsbBool formatted_io(CTXTdecl), read_canonical(CTXTdecl);
+extern xsbBool formatted_io(CTXTdecl);
+extern int read_canonical(CTXTdecl);
 extern xsbBool private_builtin(void);
 
 extern void xsb_segfault_quitter(int err);
@@ -187,14 +189,15 @@ extern void dump_prof_table();
 extern void retrieve_prof_table();
 
 // Externs for assert/retract
-extern xsbBool assert_code_to_buff(CTXTdecl), assert_buff_to_clref(CTXTdecl);
-extern xsbBool gen_retract_all(CTXTdecl), db_retract0(CTXTdecl),
-  db_get_clause(CTXTdecl);
+extern int assert_code_to_buff(CTXTdecl);
+extern xsbBool assert_buff_to_clref(CTXTdecl);
+extern int gen_retract_all(CTXTdecl);
+extern xsbBool db_retract0(CTXTdecl), db_get_clause(CTXTdecl);
 extern xsbBool db_get_last_clause(CTXTdecl);
 extern xsbBool db_build_prref(CTXTdecl), db_abolish0(CTXTdecl),
 	       db_reclaim0(CTXTdecl), db_get_prref(CTXTdecl);
 extern xsbBool dynamic_code_function(CTXTdecl);
-extern xsbBool table_inspection_function(CTXTdecl);
+extern int table_inspection_function(CTXTdecl);
 
 extern char *dirname_canonic(char *);
 extern xsbBool almost_search_module(CTXTdeclc char *);
@@ -252,8 +255,8 @@ Cell pflags[MAX_PRIVATE_FLAGS];		  /* Thread private flags */
 #endif
 
 /* ------- utility routines -------------------------------------------	*/
-int next_prefix_symbol(prolog_term, prolog_term, prolog_term);
-prolog_term lookup_radix_dict_det(prolog_term, prolog_term);
+int next_prefix_symbol(CTXTdeclc prolog_term, prolog_term, prolog_term);
+prolog_term lookup_radix_dict_det(CTXTdeclc prolog_term, prolog_term);
 UInteger hash_key(Cell term);
 
 #include "ptoc_tag_xsb_i.h"
@@ -810,7 +813,7 @@ DllExport UInteger  det_val_to_hash(Cell term)
 
 /* -------------------------------------------------------------------- */
 
-DllExport int ground(Cell temp)
+DllExport int ground(CTXTdeclc Cell temp)
 {
  int j, arity;
  groundBegin:
@@ -827,18 +830,18 @@ DllExport int ground(Cell temp)
     return TRUE;
 
   case XSB_LIST:
-    if (isinternstr_really(temp)) return TRUE;
-    if (!ground(get_list_head(temp)))
+    if (isinternstr_really(CTXTc temp)) return TRUE;
+    if (!ground(CTXTc get_list_head(temp)))
       return FALSE;
     temp = get_list_tail(temp);
     goto groundBegin;
 
   case XSB_STRUCT:
-    if (isinternstr_really(temp)) return TRUE;
+    if (isinternstr_really(CTXTc temp)) return TRUE;
     arity = (int) get_arity(get_str_psc(temp));
     if (arity == 0) return TRUE;
     for (j=1; j < arity ; j++)
-      if (!ground(get_str_arg(temp,j)))
+      if (!ground(CTXTc get_str_arg(temp,j)))
 	return FALSE;
 	  temp = get_str_arg(temp,arity);
     goto groundBegin;
@@ -1321,6 +1324,9 @@ void init_builtin_table(void)
   set_builtin_table(UNIFY_WITH_OCCURS_CHECK, "unify_with_occurs_check");
 
   set_builtin_table(PUT_ATTRIBUTES, "put_attributes");
+  set_builtin_table(XSBFD_FRESH_RANGE_LIST, "xsbfd_fresh_range_list");
+  set_builtin_table(XSBFD_RANGE_INTERSECTION_LIST,
+                    "xsbfd_range_intersection_list");
   set_builtin_table(GET_ATTRIBUTES, "get_attributes");
   set_builtin_table(DELETE_ATTRIBUTES, "delete_attributes");
   set_builtin_table(ATTV_UNIFY, "attv_unify");
@@ -1468,6 +1474,291 @@ static void write_out_profile(void)
 #include "std_pred_xsb_i.h"
 
 /* --- built in predicates --------------------------------------------	*/
+
+static size_t xsbfd_ptr_hash(CPtr pointer, size_t capacity)
+{
+  uintptr_t value = ((uintptr_t)pointer) >> 3;
+  value ^= value >> 33;
+  value *= (uintptr_t)0xff51afd7ed558ccdULL;
+  value ^= value >> 33;
+  return (size_t)(value & (capacity - 1));
+}
+
+/* Construct watcher-free dense-range xsbfd attributes in the emulator's own
+ * attributed-variable path.  This is deliberately kept here rather than in
+ * a foreign shared library: PUT_ATTRIBUTES relies on WAM heap/trail layout
+ * that a package-level C predicate cannot safely reproduce. */
+static int xsbfd_fresh_range_list_builtin(CTXTdecl)
+{
+  Cell list = ptoc_tag(CTXTc 1), slow = list, fast = list;
+  Cell module = ptoc_tag(CTXTc 4);
+  CPtr stack_seen[2048];
+  CPtr *seen = stack_seen;
+  size_t count = 0, capacity = 0;
+  prolog_int low, high;
+  Psc fd_psc, range_psc;
+  int isnew = 0;
+
+  memset(stack_seen, 0, sizeof(stack_seen));
+  capacity = sizeof(stack_seen) / sizeof(stack_seen[0]);
+
+  if (!isinteger(ptoc_tag(CTXTc 2)) || !isinteger(ptoc_tag(CTXTc 3)))
+    goto invalid;
+  low = int_val(ptoc_tag(CTXTc 2));
+  high = int_val(ptoc_tag(CTXTc 3));
+
+  fd_psc = pair_psc(insert("fd", 2, global_mod, &isnew));
+  range_psc = pair_psc(insert("range", 2, global_mod, &isnew));
+
+  for (;;) {
+    CPtr cons;
+    Cell variable;
+    int step;
+
+    XSB_Deref(list);
+    if (is_nil(list)) break;
+    if (!is_list(list)) goto invalid;
+    cons = clref_val(list);
+    variable = cons[0];
+    XSB_Deref(variable);
+    if (!isref(variable)) goto invalid;
+    if (count + 1 >= capacity / 2) {
+      size_t next = capacity * 2;
+      CPtr *grown;
+      if (next < capacity || next > ((size_t)-1) / sizeof(CPtr)) goto invalid;
+      grown = (CPtr *)calloc(next, sizeof(CPtr));
+      if (!grown) goto invalid;
+      for (size_t i = 0; i < capacity; ++i) {
+        if (seen[i]) {
+          size_t slot = xsbfd_ptr_hash(seen[i], next);
+          while (grown[slot]) slot = (slot + 1) & (next - 1);
+          grown[slot] = seen[i];
+        }
+      }
+      if (seen != stack_seen) free(seen);
+      seen = grown;
+      capacity = next;
+    }
+    {
+      CPtr key = vptr(variable);
+      size_t slot = xsbfd_ptr_hash(key, capacity);
+      while (seen[slot]) {
+        if (seen[slot] == key) goto invalid;
+        slot = (slot + 1) & (capacity - 1);
+      }
+      seen[slot] = key;
+      ++count;
+    }
+    list = cons[1];
+
+    XSB_Deref(slow);
+    if (is_list(slow)) slow = p2p_cdr(slow);
+    else if (!is_nil(slow)) goto invalid;
+    for (step = 0; step < 2; ++step) {
+      XSB_Deref(fast);
+      if (is_list(fast)) fast = p2p_cdr(fast);
+      else if (!is_nil(fast)) goto invalid;
+    }
+    XSB_Deref(slow);
+    XSB_Deref(fast);
+    if (is_list(slow) && is_list(fast) && slow == fast) goto invalid;
+  }
+
+  if (count > ((size_t)-1) / (12 * sizeof(Cell))) goto invalid;
+  glstack_ensure_space(CTXTc count * 12 * sizeof(Cell), 5);
+  list = ptoc_tag(CTXTc 1);
+  for (size_t i = 0; i < count; ++i) {
+    CPtr cons, base;
+    Cell variable;
+    XSB_Deref(list);
+    cons = clref_val(list);
+    variable = cons[0];
+    XSB_Deref(variable);
+    base = hreg;
+    bld_free(base);
+    bld_list(base + 1, base + 2);
+    bld_copy(base + 2, module);
+    bld_list(base + 3, base + 4);
+    bld_copy(base + 4, makecs(base + 6));
+    bld_nil(base + 5);
+    bld_functor(base + 6, fd_psc);
+    bld_copy(base + 7, makecs(base + 9));
+    bld_nil(base + 8);
+    bld_functor(base + 9, range_psc);
+    bld_int(base + 10, low);
+    bld_int(base + 11, high);
+    hreg = base + 12;
+    bind_attv(vptr(variable), base);
+    list = cons[1];
+  }
+  if (seen != stack_seen) free(seen);
+  ctop_int(CTXTc 5, 1);
+  return TRUE;
+
+invalid:
+  if (seen != stack_seen) free(seen);
+  ctop_int(CTXTc 5, 0);
+  return TRUE;
+}
+
+/* Read a watcher-free dense xsbfd attribute while retaining the raw slots
+ * needed by the trailed bulk intersection below.  This lives in the emulator
+ * rather than the foreign module because stack expansion may relocate WAM
+ * terms between the validation and update passes. */
+static int xsbfd_range_slots(Cell variable, CPtr *domain_slot,
+                             CPtr *low_slot, CPtr *high_slot,
+                             prolog_int *low, prolog_int *high)
+{
+  Cell value = variable, attributes;
+  XSB_Deref(value);
+  if (!isattv(value)) return FALSE;
+  attributes = (Cell)cell((CPtr)dec_addr(value) + 1);
+  while (is_list(attributes)) {
+    Cell pair, module, attribute, domain, watchers;
+    pair = attributes;
+    XSB_Deref(pair);
+    module = get_list_head(pair);
+    XSB_Deref(module);
+    pair = get_list_tail(pair);
+    XSB_Deref(pair);
+    if (!is_list(pair)) return FALSE;
+    attribute = get_list_head(pair);
+    XSB_Deref(attribute);
+    attributes = get_list_tail(pair);
+    XSB_Deref(attributes);
+    if (!is_string(module) || strcmp(string_val(module), "xsbfd") != 0)
+      continue;
+    if (!isconstr(attribute) || get_arity(get_str_psc(attribute)) != 2 ||
+        strcmp(get_name(get_str_psc(attribute)), "fd") != 0)
+      return FALSE;
+    domain = get_str_arg(attribute, 1);
+    XSB_Deref(domain);
+    watchers = get_str_arg(attribute, 2);
+    XSB_Deref(watchers);
+    if (!isconstr(domain) || get_arity(get_str_psc(domain)) != 2 ||
+        strcmp(get_name(get_str_psc(domain)), "range") != 0 ||
+        !isinteger(get_str_arg(domain, 1)) ||
+        !isinteger(get_str_arg(domain, 2)))
+      return FALSE;
+    if (!isnil(watchers) &&
+        (!isconstr(watchers) ||
+         get_arity(get_str_psc(watchers)) != 3 ||
+         strcmp(get_name(get_str_psc(watchers)), "fd_watch") != 0 ||
+         !isnil(get_str_arg(watchers, 1)) ||
+         !isnil(get_str_arg(watchers, 2)) ||
+         !isnil(get_str_arg(watchers, 3))))
+      return FALSE;
+    *domain_slot = clref_val(attribute) + 1;
+    *low_slot = clref_val(domain) + 1;
+    *high_slot = clref_val(domain) + 2;
+    *low = int_val(get_str_arg(domain, 1));
+    *high = int_val(get_str_arg(domain, 2));
+    return TRUE;
+  }
+  return FALSE;
+}
+
+/* Fast canonical owner check for the Boolean batch path.  xsbfd is normally
+ * the first and only attribute; any less-common layout returns FALSE and the
+ * caller retains the full Prolog validator. */
+static int xsbfd_range_intersection_list_builtin(CTXTdecl)
+{
+#define XSBFD_RANGE_STACK_MAX 1024
+  Cell list = ptoc_tag(CTXTc 1), slow = list, fast = list;
+  CPtr domain_slots[XSBFD_RANGE_STACK_MAX];
+  CPtr low_slots[XSBFD_RANGE_STACK_MAX], high_slots[XSBFD_RANGE_STACK_MAX];
+  prolog_int old_low[XSBFD_RANGE_STACK_MAX];
+  prolog_int old_high[XSBFD_RANGE_STACK_MAX];
+  prolog_int low, high;
+  size_t count = 0, i;
+  int shared = FALSE, uniform = TRUE, status = 0;
+  int isnew = 0;
+
+  if (!isinteger(ptoc_tag(CTXTc 2)) || !isinteger(ptoc_tag(CTXTc 3)))
+    goto done;
+  low = int_val(ptoc_tag(CTXTc 2));
+  high = int_val(ptoc_tag(CTXTc 3));
+  if (low > high) goto done;
+  for (;;) {
+    CPtr cons;
+    Cell variable;
+    XSB_Deref(list);
+    if (isnil(list)) break;
+    if (!islist(list) || count >= XSBFD_RANGE_STACK_MAX) goto done;
+    cons = clref_val(list);
+    variable = cons[0];
+    if (!xsbfd_range_slots(variable, &domain_slots[count],
+                           &low_slots[count], &high_slots[count],
+                           &old_low[count], &old_high[count]))
+      goto done;
+    for (i = 0; i < count; i++)
+      if (low_slots[i] == low_slots[count]) shared = TRUE;
+    if (count && (old_low[count] != old_low[0] ||
+                  old_high[count] != old_high[0])) uniform = FALSE;
+    list = cons[1];
+    XSB_Deref(slow);
+    if (islist(slow)) slow = get_list_tail(slow);
+    else if (!isnil(slow)) goto done;
+    for (i = 0; i < 2; i++) {
+      XSB_Deref(fast);
+      if (islist(fast)) fast = get_list_tail(fast);
+      else if (!isnil(fast)) goto done;
+    }
+    XSB_Deref(slow); XSB_Deref(fast);
+    if (islist(slow) && islist(fast) && slow == fast) goto done;
+    count++;
+  }
+  if (!count) goto done;
+  for (i = 0; i < count; i++) {
+    prolog_int new_low = old_low[i] > low ? old_low[i] : low;
+    prolog_int new_high = old_high[i] < high ? old_high[i] : high;
+    if (new_low >= new_high) goto done;
+  }
+  if (shared && !uniform) goto done;
+  if (shared) {
+    Psc range_psc = pair_psc(insert("range", 2, global_mod, &isnew));
+    CPtr base;
+    prolog_term replacement;
+    prolog_int new_low = old_low[0] > low ? old_low[0] : low;
+    prolog_int new_high = old_high[0] < high ? old_high[0] : high;
+    glstack_ensure_space(CTXTc 3 * sizeof(Cell), 2);
+    base = hreg;
+    replacement = makecs(base);
+    bld_functor(base, range_psc);
+    bld_int(base + 1, new_low);
+    bld_int(base + 2, new_high);
+    hreg = base + 3;
+    /* Re-read slots after stack expansion; the prior raw pointers are stale. */
+    list = ptoc_tag(CTXTc 1);
+    for (i = 0; i < count; i++) {
+      CPtr cons = clref_val(list);
+      Cell variable = cons[0];
+      CPtr attr_slot, low_slot, high_slot;
+      prolog_int ignored_low, ignored_high;
+      if (!xsbfd_range_slots(variable, &attr_slot, &low_slot, &high_slot,
+                             &ignored_low, &ignored_high)) goto done;
+      push_pre_image_trail(attr_slot, replacement);
+      bld_copy(attr_slot, replacement);
+      list = cons[1];
+    }
+    status = 1;
+    goto done;
+  }
+  for (i = 0; i < count; i++) {
+    prolog_int new_low = old_low[i] > low ? old_low[i] : low;
+    prolog_int new_high = old_high[i] < high ? old_high[i] : high;
+    if (new_low != old_low[i] || new_high != old_high[i]) {
+      push_pre_image_trail(low_slots[i], makeint(new_low));
+      bld_int(low_slots[i], new_low);
+      push_pre_image_trail(high_slots[i], makeint(new_high));
+      bld_int(high_slots[i], new_high);
+    }
+  }
+  status = 1;
+done:
+  ctop_int(CTXTc 4, status);
+  return TRUE;
+}
 
 int builtin_call(CTXTdeclc byte number)
 {
@@ -2037,14 +2328,14 @@ int builtin_call(CTXTdeclc byte number)
   case PROLOG_DB_BI: {
     switch (ptoc_int(CTXTc 1)) {
     case 1:   // R1=+1, R2=+Term, R3=-Key, R4=-Remaining
-      return next_prefix_symbol(ptoc_tag(CTXTc 2),
+      return next_prefix_symbol(CTXTc ptoc_tag(CTXTc 2),
 				ptoc_tag(CTXTc 3),
 				ptoc_tag(CTXTc 4));
     case 2:   // R1=+2, R2=+Key, R3=-RTL, R4=Tree
-      return unify(ptoc_tag(CTXTc 3),
-		   lookup_radix_dict_det(ptoc_tag(CTXT 2),ptoc_tag(CTXTc 4)));
+      return unify(CTXTc ptoc_tag(CTXTc 3),
+		   lookup_radix_dict_det(CTXTc ptoc_tag(CTXTc 2),ptoc_tag(CTXTc 4)));
     case 3:   // R1=+3, R2=+Term, R3=-HashCode
-      return unify(ptoc_tag(CTXTc 3),makeint(hash_key(ptoc_tag(CTXTc 2))));
+      return unify(CTXTc ptoc_tag(CTXTc 3),makeint(hash_key(ptoc_tag(CTXTc 2))));
     default: xsb_abort("ILLEGAL PROLOG_DB Builtin selector integer: %s\n",
 		       ptoc_int(CTXTc 1));
     }
@@ -2452,7 +2743,7 @@ int builtin_call(CTXTdeclc byte number)
     break;
   }
   case GROUND:
-    return ground(ptoc_tag(CTXTc 1));
+    return ground(CTXTc ptoc_tag(CTXTc 1));
 
   case PSC_INIT_INFO: {
     Psc psc = (Psc)ptoc_addr(1);
@@ -2674,7 +2965,7 @@ case WRITE_OUT_PROFILE:
 
     max_num_vars = count_variable_occurrences(ptoc_tag(CTXTc 1))+count_variable_occurrences(ptoc_tag(CTXTc 3));
     if (max_num_vars > MAX_LOCAL_TRAIL_SIZE) xsb_error("Buffer overflow in EXCESS_VARS: %d\n",max_num_vars);
-    check_glstack_overflow(4,pcreg,1+max_num_vars*sizeof(Cell)*2);
+    check_glstack_overflow(5,pcreg,1+max_num_vars*sizeof(Cell)*2);
 
     anslist = tanslist = hreg++;
     startvlist = ptoc_tag(CTXTc 3);
@@ -2775,7 +3066,7 @@ case WRITE_OUT_PROFILE:
   case GET_CURRENT_DELAY_LIST: {
     switch (ptoc_int(CTXTc 1)) {
     case 1: // print current delay list
-      print_delay_list(stdout,delayreg);
+      print_delay_list(CTXTc stdout,delayreg);
       break;
     case 2: // future, build delay list to r2
     default:
@@ -3158,7 +3449,7 @@ case WRITE_OUT_PROFILE:
 
   case LOG_ITH0: {
     Integer k;
-    k = ptoc_int(CTXT 1);
+    k = ptoc_int(CTXTc 1);
     check_glstack_overflow(4,pcreg,((Integer)log2((double)(k+1)))*4*sizeof(Cell));
     return log_ith0(CTXTc k, ptoc_tag(CTXTc 2),
 		    ptoc_tag(CTXTc 3), ptoc_int(CTXTc 4));
@@ -3299,14 +3590,14 @@ case WRITE_OUT_PROFILE:
       else return unify(CTXTc term,iterm);
     } else if (isinteger(iterm)) {
       iiterm = makecs(oint_val(iterm));
-      if (!isinternstr_really(iiterm)) xsb_abort("ERROR: term number not valid.");
+      if (!isinternstr_really(CTXTc iiterm)) xsb_abort("ERROR: term number not valid.");
       return unify(CTXTc term,iiterm);
     } else if (isconstr(term) || islist(term)) { // forward
-      if (ifHashIntern && !ground(term)) {
+      if (ifHashIntern && !ground(CTXTc term)) {
 	xsb_instantiation_error(CTXTc "intern_term/hash/2",1);
 	//return FALSE;
       }
-      if (!isinternstr_really(term)) {
+      if (!isinternstr_really(CTXTc term)) {
 	termsize = intern_term_size(CTXTc term);
 	check_glstack_overflow(2,pcreg,termsize*sizeof(Cell));
 	term = ptoc_tag(CTXTc 1); /* in case gc moved it...*/
@@ -3445,6 +3736,12 @@ case WRITE_OUT_PROFILE:
     else xsb_abort("[FORCE_TRUTH_VALUE] Argument 2 has unknown truth value (%s)",tmpstr);
     break;
   }
+
+  case XSBFD_FRESH_RANGE_LIST:
+    return xsbfd_fresh_range_list_builtin(CTXT);
+
+  case XSBFD_RANGE_INTERSECTION_LIST:
+    return xsbfd_range_intersection_list_builtin(CTXT);
 
   case PUT_ATTRIBUTES: { /* R1: -Var; R2: +List */
     Cell attv = ptoc_tag(CTXTc 1);
@@ -3816,6 +4113,16 @@ Psc psc_from_code_addr(byte *code_addr) {
 }
 
 #define MAX_BACKTRACE_LENGTH 50
+
+/* Deferred CLARA backtrace hardening; kept inactive for separate review.
+ * halt_inst is a continuation sentinel, not a return address following call.
+ * Check it (and NULL) before reading the preceding instruction.
+ *
+ * static byte backtrace_call_instruction(byte *continuation) {
+ *   if (!continuation || continuation == (pb)&halt_inst) return fail;
+ *   return *(continuation-2*sizeof(Cell));
+ * }
+ */
 int print_xsb_backtrace(CTXTdecl) {
   Psc tmp_psc, called_psc;
   byte *tmp_cpreg;
@@ -3831,6 +4138,7 @@ int print_xsb_backtrace(CTXTdecl) {
     else fprintf(stdout,"... unknown/?   pc=%p\n",pcreg);
     tmp_ereg = ereg;
     tmp_cpreg = cpreg;
+    /* Deferred hardening: instruction = backtrace_call_instruction(tmp_cpreg); */
     instruction = *(tmp_cpreg-2*sizeof(Cell));
     while (tmp_cpreg && (instruction == call || instruction == trymeorelse) &&
 	   (backtrace_length++ < MAX_BACKTRACE_LENGTH)) {
@@ -3847,6 +4155,7 @@ int print_xsb_backtrace(CTXTdecl) {
       else fprintf(stdout,"... unknown/?   pc=%p\n",tmp_cpreg);
       tmp_cpreg = *((byte **)tmp_ereg-1);
       tmp_ereg = *(CPtr *)tmp_ereg;
+      /* Deferred hardening: instruction = backtrace_call_instruction(tmp_cpreg); */
       instruction = *(tmp_cpreg-2*sizeof(Cell));
     }
 
@@ -3869,6 +4178,7 @@ int print_xsb_backtrace(CTXTdecl) {
     }
     tmp_ereg = ereg;
     tmp_cpreg = cpreg;
+    /* Deferred hardening: if (tmp_cpreg) instruction = backtrace_call_instruction(tmp_cpreg); */
     if (tmp_cpreg) instruction = *(tmp_cpreg-2*sizeof(Cell));
     else instruction = (unsigned char)fail_inst;
     while (tmp_cpreg && (instruction == call || instruction == trymeorelse) &&
@@ -3884,6 +4194,7 @@ int print_xsb_backtrace(CTXTdecl) {
       }
       tmp_cpreg = *((byte **)tmp_ereg-1);
       tmp_ereg = *(CPtr *)tmp_ereg;
+      /* Deferred hardening: if (tmp_cpreg) instruction = backtrace_call_instruction(tmp_cpreg); */
       if (tmp_cpreg) instruction = *(tmp_cpreg-2*sizeof(Cell));
     }
   }
@@ -3917,6 +4228,7 @@ prolog_term build_xsb_backtrace(CTXTdecl) {
     bld_oint(threg,tmp_psc);
     tmp_ereg = ereg;
     tmp_cpreg = cpreg;
+    /* Deferred hardening: instruction = backtrace_call_instruction(tmp_cpreg); */
     instruction = *(tmp_cpreg-2*sizeof(Cell));
     while (backtrace_cnt++ < MAX_BACKTRACE_LEN
 	   && tmp_cpreg
@@ -3940,6 +4252,7 @@ prolog_term build_xsb_backtrace(CTXTdecl) {
       bld_oint(threg,tmp_psc);
       tmp_cpreg = *((byte **)tmp_ereg-1);
       tmp_ereg = *(CPtr *)tmp_ereg;
+      /* Deferred hardening: instruction = backtrace_call_instruction(tmp_cpreg); */
       instruction = *(tmp_cpreg-2*sizeof(Cell));
     }
     follow(forward) = makenil;
@@ -3960,6 +4273,7 @@ prolog_term build_xsb_backtrace(CTXTdecl) {
   } else {
     tmp_ereg = ereg;
     tmp_cpreg = cpreg;
+    /* Deferred hardening: instruction = backtrace_call_instruction(tmp_cpreg); */
     instruction = *(tmp_cpreg-2*sizeof(Cell));
     while (tmp_cpreg && (instruction == call || instruction == trymeorelse)
 	   && (pb)top_of_localstk > (pb)top_of_heap + 48) {
@@ -3973,6 +4287,7 @@ prolog_term build_xsb_backtrace(CTXTdecl) {
       }
       tmp_cpreg = *((byte **)tmp_ereg-1);
       tmp_ereg = *(CPtr *)tmp_ereg;
+      /* Deferred hardening: instruction = backtrace_call_instruction(tmp_cpreg); */
       instruction = *(tmp_cpreg-2*sizeof(Cell));
     }
     follow(forward) = makenil;
@@ -4012,7 +4327,7 @@ void init_pdb_pscs() {
 }  
 
 
-int next_prefix_symbol(prolog_term aterms, prolog_term key, prolog_term nterms) {
+int next_prefix_symbol(CTXTdeclc prolog_term aterms, prolog_term key, prolog_term nterms) {
   prolog_term term, terms;
   if (dvard_psc == 0) init_pdb_pscs();
   XSB_Deref(aterms);
@@ -4024,7 +4339,7 @@ int next_prefix_symbol(prolog_term aterms, prolog_term key, prolog_term nterms) 
       (isconstr(term) && get_str_psc(term)==dvard_psc &&
        isinteger(get_str_arg(term,1))) /* varno(Term) */
       ) {
-    return (unify(key,term) && unify(nterms,terms));
+    return (unify(CTXTc key,term) && unify(CTXTc nterms,terms));
   } else {
     /* functor(Term,Mod,Fun,Ari) */
     /* Key = functor(Mod,Fun,Ari) */
@@ -4044,7 +4359,7 @@ int next_prefix_symbol(prolog_term aterms, prolog_term key, prolog_term nterms) 
       bld_string(hreg,name); hreg++;
     }
     bld_int(hreg,arity); hreg++;
-    if (!unify(key,makecs(sreg))) return FALSE;
+    if (!unify(CTXTc key,makecs(sreg))) return FALSE;
     /* append(SubTerms,Terms,NTerms) */
     sreg = hreg;
     if (arity > 0) {
@@ -4063,9 +4378,9 @@ int next_prefix_symbol(prolog_term aterms, prolog_term key, prolog_term nterms) 
 	}
       }
       follow(hreg-1) = terms;
-      return unify(nterms,makelist(sreg));
+      return unify(CTXTc nterms,makelist(sreg));
     } else {
-      return unify(nterms,terms);
+      return unify(CTXTc nterms,terms);
     }
   }
 }
@@ -4085,7 +4400,7 @@ UInteger hash_key(Cell term) {
 }
 
 
-prolog_term lookup_radix_dict_det(prolog_term key, prolog_term rt) {
+prolog_term lookup_radix_dict_det(CTXTdeclc prolog_term key, prolog_term rt) {
   UInteger hashcode;
   Integer index;
 
@@ -4103,5 +4418,3 @@ prolog_term lookup_radix_dict_det(prolog_term key, prolog_term rt) {
 }
 
 /*------------------------- end of builtin.c -----------------------------*/
-
-
