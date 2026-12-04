@@ -93,7 +93,9 @@ void reclaim_internstr_recs();
 prolog_term term_to_stringhash(CTXTdeclc prolog_term term);
 prolog_term stringhash_to_term(CTXTdeclc char *hashstring);
 
+#ifndef MULTI_THREAD
 extern int gc_strings;
+#endif
 void mark_interned_term(CTXTdeclc Cell interned_term);
 
 // void log_irec(int reclen, struct intterm_rec *rec_ptr);

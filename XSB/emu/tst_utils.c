@@ -59,8 +59,10 @@ DynamicStack  tstSymbolStack;
 DynamicStack  tstTrail;
 #endif
 
+#ifndef MULTI_THREAD
 DynamicStack simplGoalStack;
 DynamicStack simplAnsStack;
+#endif
 
 void tstInitDataStructs(CTXTdecl) {
 
@@ -89,6 +91,25 @@ void tstShrinkDynStacks(CTXTdecl) {
   dsShrink(&tstSymbolStack);
   dsShrink(&tstTrail);
 }
+
+#ifdef MULTI_THREAD
+static void tstFreeDynStack(DynamicStack *stack) {
+  if (DynStk_Base(*stack))
+    mem_dealloc(DynStk_Base(*stack),
+                DynStk_CurSize(*stack) * DynStk_FrameSize(*stack), TABLE_SPACE);
+  DynStk_Base(*stack) = DynStk_Top(*stack) = DynStk_Ceiling(*stack) = NULL;
+  DynStk_CurSize(*stack) = 0;
+}
+
+void tstFreeDynStacks(CTXTdecl) {
+  tstFreeDynStack(&tstTermStack);
+  tstFreeDynStack(&tstTermStackLog);
+  tstFreeDynStack(&tstSymbolStack);
+  tstFreeDynStack(&tstTrail);
+  tstFreeDynStack(&simplGoalStack);
+  tstFreeDynStack(&simplAnsStack);
+}
+#endif
 
 /* ======================================================================= */
 

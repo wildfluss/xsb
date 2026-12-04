@@ -99,4 +99,3 @@
     trreg = trail_parent(trreg);			\
   }							\
 }
-

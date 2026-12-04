@@ -911,6 +911,9 @@ typedef struct th_context th_context ;
 
 #else  // not multi-thread
 
+#define XSB_ASYNINT_LOAD(v) (v)
+#define XSB_ASYNINT_AND(v,bits) ((v) &= (bits))
+
 #define CTXT
 #define CTXTc
 

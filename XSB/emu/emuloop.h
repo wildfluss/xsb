@@ -26,7 +26,9 @@
 #include "export.h"
 #include "context.h"
 
+#ifndef MULTI_THREAD
 extern int wam_initialized ;
+#endif
 
 DllExport extern int call_conv xsb(CTXTdeclc int, int, char **);
 

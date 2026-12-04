@@ -127,7 +127,9 @@ extern int abolish_table_call_incr(CTXTdeclc VariantSF); /* incremental evaluati
 extern int gc_tabled_preds(CTXTdecl);
 extern int abolish_table_call_cps_check(CTXTdeclc VariantSF);
 extern void check_insert_global_deltf_subgoal(CTXTdeclc VariantSF,xsbBool);
+#ifndef MULTI_THREAD
 extern double total_table_gc_time;
+#endif
 
 //TLS: should probably be static
 //extern void delete_variant_sf_and_answers(CTXTdeclc VariantSF pSF, xsbBool warn);

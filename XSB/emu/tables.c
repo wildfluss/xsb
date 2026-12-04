@@ -247,7 +247,7 @@ int handle_incremental_recomputation(CTXTdeclc CallLookupResults *results) {
 #if  !defined(MULTI_THREAD) || defined(NON_OPT_COMPILE)
 	  incr_table_recomputations_gl++;
 #endif
-          subg_ans_ctr(sf) = 0;  // Reset answer counter for incremental recomputation
+          SUBG_RESET_ANSWER_CTR(sf);  // Reset answer counter for incremental recomputation
 	  old_call_gl=c;      
 	  call_found_flag=0;  /* treat as a new call */
 	  if ( has_answers(sf) ) {
@@ -271,7 +271,7 @@ int handle_incremental_recomputation(CTXTdeclc CallLookupResults *results) {
       }  // Recomputation
     } // call_found_flag != 0
     else {
-      var_subg_inserts_gl++;
+      XSB_STAT_INC(var_subg_inserts_gl);
     }
       
       CallLUR_Subsumer(*results) = CallTrieLeaf_GetSF(Paren);
@@ -331,7 +331,7 @@ int subsumptive_handle_incremental_recomputation(CTXTdeclc CallLookupResults *re
 #if  !defined(MULTI_THREAD) || defined(NON_OPT_COMPILE)
 	  incr_table_recomputations_gl++;
 #endif
-          subg_ans_ctr(sf) = 0;  // Reset answer counter for incremental recomputation
+          SUBG_RESET_ANSWER_CTR(sf);  // Reset answer counter for incremental recomputation
 	  old_call_gl=c;      
 	  call_found_flag=0;  /* treat as a new call */
 	  if ( has_answers(sf) ) {
@@ -356,7 +356,7 @@ int subsumptive_handle_incremental_recomputation(CTXTdeclc CallLookupResults *re
       }  // Recomputation
     } // call_found_flag != 0
     else {
-      var_subg_inserts_gl++;
+      XSB_STAT_INC(var_subg_inserts_gl);
     }
 
     CallLUR_VariantFound(*results) = call_found_flag;
@@ -385,7 +385,7 @@ int table_call_search(CTXTdeclc TabledCallInfo *call_info,
   if ( IsVariantPredicate(tif) ){
     // Return value for term-depth check.
 #if !defined(MULTI_THREAD) || defined(NON_OPT_COMPILE)
-    var_subg_chk_ins_gl++;
+    XSB_STAT_INC(var_subg_chk_ins_gl);
     //    printf("var_subg_chk_ins\n");
 #endif
     if (variant_call_search(CTXTc call_info,results) == XSB_FAILURE) {
@@ -512,10 +512,10 @@ int table_call_search_incr(CTXTdeclc TabledCallInfo *call_info,
 
 
 #if !defined(MULTI_THREAD) || defined(NON_OPT_COMPILE)
-    var_subg_chk_ins_gl++;
+    XSB_STAT_INC(var_subg_chk_ins_gl);
 #endif
 #if !defined(MULTI_THREAD) || defined(NON_OPT_COMPILE)
-    dyn_incr_chk_ins_gl++;
+    XSB_STAT_INC(dyn_incr_chk_ins_gl);
 #endif
   if ( IsVariantPredicate(tif) ){
     if (variant_call_search(CTXTc call_info,results) == XSB_FAILURE) {
@@ -524,7 +524,7 @@ int table_call_search_incr(CTXTdeclc TabledCallInfo *call_info,
 
     leaf=CallLUR_Leaf(*results);
     if (CallLUR_VariantFound(*results)==0){      /* new call */      
-      dyn_incr_inserts_gl++;
+      XSB_STAT_INC(dyn_incr_inserts_gl);
       //      cn = makecallnode(CTXTc NULL,1);
       cn = makecallnode(CTXTc leaf,1,tif);
       BTN_Child(leaf) = (BTNptr)cn;

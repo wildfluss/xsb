@@ -39,7 +39,9 @@ extern void get_date(int local, int *year, int *month, int *day,
 extern int asynint_val;
 #endif
 
+#ifndef MULTI_THREAD
 extern char *xsb_segfault_message;
+#endif
 extern char *xsb_default_segfault_msg;
 
 /*

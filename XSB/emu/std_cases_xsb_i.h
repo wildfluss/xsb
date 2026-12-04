@@ -81,7 +81,7 @@
     
   case IS_MOST_GENERAL_TERM: /* r1: ?term */
     printf("is_most_general_term in std_cases_xsb_i.h This should NOT occur! This code should now be unreachable\n");
-    return is_most_general_term(ptoc_tag(CTXTc 1)); 
+    return is_most_general_term(CTXTc ptoc_tag(CTXTc 1));
 
   case FUNCTOR:	/* r1: ?term; r2: ?functor; r3: ?arity (int)	*/
     return functor_builtin(CTXT);

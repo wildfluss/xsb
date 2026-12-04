@@ -9,8 +9,9 @@ void perform_early_completion(CTXTdeclc VariantSF ProdSF,CPtr ProdCPF) {
     if( IsPrivateSF(ProdSF) )			
     {   if (tcp_pcreg(ProdCPF) != (byte *) &answer_return_inst) 
       	    tcp_pcreg(ProdCPF) = (byte *) &check_complete_inst; 
-        mark_as_completed(ProdSF)				
+        mark_as_completed(ProdSF);
     }
+}
 #else
 void perform_early_completion(CTXTdeclc VariantSF ProdSF,CPtr ProdCPF) {
   //  printf("performing ec for ");print_subgoal(stddbg,ProdSF);printf("\n");

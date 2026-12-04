@@ -126,10 +126,12 @@ extern FILE *stdfdbk;	    	/* Stream for XSB feedback msgs         */
 
 extern char *xsb_default_segfault_msg;
 
+#ifndef MULTI_THREAD
 extern char *xsb_segfault_message; /* Put your segfault message here prior to
 				      executing the command that might
 				      segfault. Then restore it to
 				      xsb_default_segfault_message */ 
+#endif
 
 extern void (*xsb_default_segfault_handler)(int); /* where the previous value
 						     of the SIGSEGV handler is

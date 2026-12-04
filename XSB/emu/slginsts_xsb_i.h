@@ -885,10 +885,10 @@ XSB_Start_Instr(answer_return,_answer_return)
   //  	  breg,*lpcreg,nlcp_prevbreg(breg),answer_continuation); 
 
   /* TLS: put this in so that timed_call will exit on this sort of loop */
-  if (asynint_val & TIMER_MARK) {					
+  if (XSB_ASYNINT_LOAD(asynint_val) & TIMER_MARK) {
 	synint_proc(CTXTc TIF_PSC(subg_tif_ptr(consumer_sf)), TIMER_INTERRUPT);	   
         lpcreg = pcreg;							
-	asynint_val = asynint_val & ~TIMER_MARK;	
+	XSB_ASYNINT_AND(asynint_val, ~TIMER_MARK);
         asynint_code = 0;						
     }
   else {
@@ -1028,26 +1028,26 @@ XSB_End_Instr()
 
 
 #define check_new_answer_interrupt {					\
-    if ( !(asynint_val) ) {						\
+    if ( !XSB_ASYNINT_LOAD(asynint_val) ) {			\
       Fail1;								\
     } else {								\
-      if (asynint_val & THREADINT_MARK) {				\
+      if (XSB_ASYNINT_LOAD(asynint_val) & THREADINT_MARK) { \
 	/*	printf("Entered thread cancel: proceed\n");	*/	\
         synint_proc(CTXTc true_psc, THREADSIG_CANCEL);			\
         lpcreg = pcreg;							\
-        asynint_val = asynint_val & ~THREADINT_MARK;			\
+        XSB_ASYNINT_AND(asynint_val, ~THREADINT_MARK);	\
         asynint_code = 0;						\
-      } else if (asynint_val & KEYINT_MARK) {				\
+      } else if (XSB_ASYNINT_LOAD(asynint_val) & KEYINT_MARK) { \
 		printf("Entered keyb handle: new_answer_dealloc\n");  \
 	synint_proc(CTXTc true_psc, MYSIG_KEYB);			\
 	lpcreg = pcreg;							\
-        asynint_val = asynint_val & ~KEYINT_MARK;			\
+        XSB_ASYNINT_AND(asynint_val, ~KEYINT_MARK);	\
         asynint_code = 0;						\
-      } else if (asynint_val & TIMER_MARK) {				\
+      } else if (XSB_ASYNINT_LOAD(asynint_val) & TIMER_MARK) { \
 	/*	printf("Entered timer handle: new_answer_dealloc\n"); */ \
 	synint_proc(CTXTc true_psc, TIMER_INTERRUPT);			\
         lpcreg = pcreg;							\
-        asynint_val = asynint_val & ~TIMER_MARK;			\
+        XSB_ASYNINT_AND(asynint_val, ~TIMER_MARK);	\
         asynint_code = 0;						\
       } else {								\
 	Fail1;								\

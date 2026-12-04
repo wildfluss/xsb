@@ -762,7 +762,9 @@ static void record_de_usage_private(CTXTdeclc DL dl)
  * simplification).
  */
 
+#ifndef MULTI_THREAD
 int simplification_depth_gl;
+#endif
 
 void do_delay_stuff_shared(CTXTdeclc NODEptr as_leaf, VariantSF subgoal, xsbBool sf_exists)
 {
@@ -963,8 +965,10 @@ xsbBool remove_dl_from_dl_list(CTXTdeclc DL dl, ASI asi)
 
  *******************************************************************/
 
+#ifndef MULTI_THREAD
 extern DynamicStack simplGoalStack;
 extern DynamicStack simplAnsStack;
+#endif
 
 /* differs from get_answer_for_subgoal in that its pushing a vector, rather than a trie path */
 void *simpl_variant_trie_lookup(CTXTdeclc void *trieRoot, int nTerms, CPtr termVector,

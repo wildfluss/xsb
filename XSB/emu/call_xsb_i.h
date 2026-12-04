@@ -56,7 +56,7 @@ int prolog_call0(CTXTdeclc Cell term)
     pscreg = psc;
 #endif
     pcreg = get_ep(psc);
-    if (asynint_val) intercept(CTXTc psc);
+    if (XSB_ASYNINT_LOAD(asynint_val)) intercept(CTXTc psc);
     return TRUE;
 }
 

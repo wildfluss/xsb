@@ -89,7 +89,9 @@ int modterm_to_string(CTXTdeclc Cell term, char *string, int *loc) {
   }
 }
 
+#ifndef MULTI_THREAD
 extern CPtr read_canonical_return_location;
+#endif
 extern void print_term(FILE *, Cell, byte, long);
 
 Integer string_to_modterm(CTXTdeclc char *string, Cell term) {

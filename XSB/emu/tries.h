@@ -468,6 +468,9 @@ extern CPtr *trieinstr_vars;
 #endif
 
 /* used for statistics */
+#ifndef MULTI_THREAD
+#define XSB_STAT_INC(v) (++(v))
+#endif
 extern counter var_subg_chk_ins_gl, var_subg_inserts_gl, ans_chk_ins, ans_inserts;
 extern counter dyn_incr_chk_ins_gl,dyn_incr_inserts_gl;
 

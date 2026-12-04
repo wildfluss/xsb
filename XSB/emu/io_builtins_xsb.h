@@ -52,6 +52,12 @@ extern char   float_format[];
 #define OPENFILES_MUTEX_OWNER(i) (open_files[i].stream_mutex_owner) 
 
 #ifdef MULTI_THREAD
+extern pthread_mutex_t open_files_owner_mutex;
+#define SET_OPENFILES_MUTEX_OWNER(index, owner) { \
+  pthread_mutex_lock(&open_files_owner_mutex); \
+  OPENFILES_MUTEX_OWNER(index) = (owner); \
+  pthread_mutex_unlock(&open_files_owner_mutex); \
+}
 #define CHECK_IOS_OWNER(index)\
   {\
 	if ( iostrs[iostrdecode(index)]->owner != xsb_thread_id )\
@@ -60,7 +66,7 @@ extern char   float_format[];
 #define XSB_STREAM_LOCK(index) { \
   if (index >= 0) \
   {	pthread_mutex_lock(OPENFILES_MUTEX(index)); \
-	OPENFILES_MUTEX_OWNER(index) = xsb_thread_id; \
+	SET_OPENFILES_MUTEX_OWNER(index, xsb_thread_id); \
   }\
   else\
   {	CHECK_IOS_OWNER(index);\
@@ -68,8 +74,8 @@ extern char   float_format[];
 }
 #define XSB_STREAM_UNLOCK(index) { \
   if (index >= 0) \
-  {	pthread_mutex_unlock(OPENFILES_MUTEX(index)); \
-	OPENFILES_MUTEX_OWNER(index) = -1; \
+  {	SET_OPENFILES_MUTEX_OWNER(index, -1); \
+	pthread_mutex_unlock(OPENFILES_MUTEX(index)); \
   }\
 }
 #else

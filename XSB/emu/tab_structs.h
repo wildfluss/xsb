@@ -767,6 +767,9 @@ typedef struct subgoal_frame {
 #define subg_grabbed(b)		( ((VariantSF)(b))->grabbed )
 #define subg_callsto_number(b)		( ((VariantSF)(b))->callsto_number )
 #define subg_ans_ctr(b)		( ((VariantSF)(b))->ans_ctr )
+#ifndef MULTI_THREAD
+#define SUBG_RESET_ANSWER_CTR(subgoal) (subg_ans_ctr(subgoal) = 0)
+#endif
 #define subg_visitors(b)	( ((VariantSF)(b))->visitors )
 #define subg_negative_initial_call(b) 	( ((VariantSF)(b))->negative_initial_call )
 /* The subgoal visited field can be used for both marking during GC

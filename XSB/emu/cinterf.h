@@ -210,6 +210,12 @@ extern "C" {
 /*======================================================================*/
 DllExport extern void reset_ccall_error(CTXTdecl);
 
+#ifdef MULTI_THREAD
+/* Hand a retiring engine's still-pending native cleanups to another engine
+   (the main engine), preserving fn+data ownership; returns the number left. */
+DllExport extern int call_conv xsb_transfer_native_cleanups(th_context *from, th_context *to);
+#endif
+
 DllExport extern void iso_check_var(CTXTdeclc int reg_num,const char *PredString);
 						/* defined in builtin.c */
 

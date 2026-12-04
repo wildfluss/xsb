@@ -38,6 +38,13 @@
 #if defined(DARWIN)
 #define USE_GETC_UNGETC_BUFFER 1
 #endif
+
+/* Tokenizer pushback belongs to the native worker reading the stream. */
+#if defined(MULTI_THREAD) && (defined(USE_GETC_UNGETC_BUFFER) || defined(USE_UNGETC_BUFFER))
+#define XSB_TOKEN_THREAD_LOCAL __thread
+#else
+#define XSB_TOKEN_THREAD_LOCAL
+#endif
   
 #if defined(USE_GETC_UNGETC_BUFFER)
 #define TGetC(card,instr) (instr ? strgetc(instr) : (unbuffind ? unbuff[--unbuffind] : GetC_1(card)))
