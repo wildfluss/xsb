@@ -1,0 +1,96 @@
+/* Compilation-scoped source transformations.  Results go through gentest.sh. */
+:- import prolog_load_context/2 from term_exp.
+:- import findall/3 from setof.
+:- import path_sysop/2 from file_io.
+:- import concat_atom/2 from string.
+
+test :-
+    ['term_expansion_fixtures/expansion_provider'],
+    ['term_expansion_fixtures/second_provider'],
+    ['term_expansion_fixtures/cleanup_throw_provider'],
+    ['term_expansion_fixtures/initial_provider'],
+    expansion_provider:reset,
+    assertz(term_expansion(legacy_input,legacy_output)),
+    call_cleanup(test_expansion,retractall(term_expansion(_,_))).
+
+test_expansion :-
+    load_fresh('term_expansion_fixtures/scoped_a'),
+    report(expanded_root,scoped_a:expanded(root)),
+    report(generated_root,scoped_a:generated(root)),
+    report(included_file,scoped_a:expanded(included)),
+    report(completion,scoped_a:completed),
+    report(legacy_fallback_with_provider,scoped_a:legacy_output),
+    report(fallback,scoped_a:unchanged),
+    report(next_provider,scoped_a:second(fallback)),
+    report(dcg,scoped_a:grammar(x,[x],[])),
+    report(first_success,\+ scoped_a:second(root)),
+    report(context_cleanup,\+ prolog_load_context(_,_)),
+    findall(S,expansion_provider:event(S,begin),Begins),
+    report(one_initialization,Begins=[Session]),
+    report(provider_cleanup,expansion_provider:event(Session,cleanup)),
+    load_fresh('term_expansion_fixtures/scoped_b'),
+    report(separate_provider,scoped_b:second(other)),
+    load_fresh('term_expansion_fixtures/unscoped'),
+    report(unscoped_source,unscoped:source_fact(ordinary)),
+    test_errors,
+    report(error_context_cleanup,\+ prolog_load_context(_,_)),
+    load_fresh('term_expansion_fixtures/restart'),
+    report(preprocessor_restart,restart:expanded(restarted)),
+    report(restart_completion,restart:completed),
+    load_fresh('term_expansion_fixtures/initial'),
+    report(initialization_output_a,initial:init_a(a)),
+    report(initialization_output_b,initial:init_b(b)),
+    load_fresh('term_expansion_fixtures/legacy'),
+    report(legacy_hook,legacy_output),
+    findall(S,expansion_provider:event(S,begin),AllBegins),
+    findall(S,expansion_provider:event(S,cleanup),AllCleanups),
+    report(all_providers_cleaned,AllBegins=AllCleanups).
+
+load_fresh(File) :- compile(File), consult(File).
+
+report(Name,Goal) :-
+    (call(Goal) -> writeln(passed(Name)) ; writeln(failed(Name))).
+
+/* Each failure needs its own compilation, but not its own checked-in file. */
+test_errors :-
+    error_case(Name,Terms),
+    path_sysop(tmpfilename,Base),
+    concat_atom([Base,'.P'],Source),
+    concat_atom([Base,'.xwam'],Object),
+    call_cleanup(test_error(Name,Terms,Source),
+                 (remove_if_present(Source),remove_if_present(Object))),
+    fail.
+test_errors.
+
+test_error(Name,Terms,Source) :-
+    open(Source,write,Stream),
+    call_cleanup(write_source([(:- export never/0)|Terms],Stream),close(Stream)),
+    catch((compile(Source) -> Result=no_error ; Result=compilation_failed),
+          Error,Result=Error),
+    error_kind(Result,Kind),
+    write_canonical(error(Name,Kind)), writeln('.'),
+    report(error_cleanup(Name),\+ prolog_load_context(_,_)).
+
+write_source([],_).
+write_source([Term|Terms],Stream) :-
+    write_canonical(Stream,Term), write(Stream,'.'), nl(Stream),
+    write_source(Terms,Stream).
+
+/* Strip stack traces and temporary filenames; retain the actual error kind. */
+error_kind(error(permission_error(Op,Type,_),_),permission_error(Op,Type)) :- !.
+error_kind(error(Kind,_),Kind) :- !.
+error_kind(Kind,Kind).
+
+remove_if_present(File) :-
+    (file_exists(File) -> path_sysop(unlink,File) ; true).
+
+error_case(broken,[(:- use_term_expansion(expansion_provider)),throw_me]).
+error_case(unbound,[(:- use_term_expansion(expansion_provider)),unbound_me]).
+error_case(improper,[(:- use_term_expansion(expansion_provider)),improper_me]).
+error_case(unbound_item,[(:- use_term_expansion(expansion_provider)),unbound_item]).
+error_case(nested_compile,[(:- use_term_expansion(expansion_provider)),nested_compile]).
+error_case(included_restart,[(:- use_term_expansion(expansion_provider)),
+    (:- include('term_expansion_fixtures/restart_child.P'))]).
+error_case(unloaded,[(:- use_term_expansion(provider_not_loaded))]).
+error_case(cleanup_error,[(:- use_term_expansion(cleanup_throw_provider)),
+    (:- use_term_expansion(expansion_provider)),source_fact(cleanup_error)]).

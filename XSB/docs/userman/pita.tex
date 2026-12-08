@@ -169,6 +169,25 @@ If you want to use inference on LPADs load PITA in XSB with
 
 Then you have different commands for loading the input file.
 
+PITA source can also be compiled and loaded directly, without writing an
+intermediate Prolog source file.  First load PITA with \texttt{[pita]}, and put
+the following directive before the PITA constructs in the input source:
+\begin{verbatim}
+:- use_term_expansion(pita).
+\end{verbatim}
+Keep the \texttt{begin\_lpad}/\texttt{end\_lpad} (or
+\texttt{begin\_plp}/\texttt{end\_plp}) directives that delimit the probabilistic
+program.  The original \texttt{.pl} file can then be consulted normally:
+\begin{verbatim}
+?- ['coin.pl'].
+?- pita:prob(coin:heads(coin),P).
+\end{verbatim}
+The provider must already be loaded before compiling its client.  XSB can
+still generate \texttt{coin.xwam}; this path does not generate \texttt{coin.P}.
+The package's existing translation commands below remain available.  See
+\texttt{XSB/docs/term-expansion-pita-changes.md} for the scoped expansion
+interface, examples, and current limitations.
+
 If the input file is in the \texttt{.cpl} format, you can translate it into the internal
 representation and load it with
 \begin{verbatim}

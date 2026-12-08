@@ -39,6 +39,7 @@
 :- import standard_symbol/3 from std_xsb.
 :- import perform_auto_table/1 from tabdef.
 :- import parse/4 from parse.
+:- import check_expansion_reentry/0 from term_exp.
 :- import force_inprog_loaded/0 from inprog.
 :- import force_tp_var_loaded/0 from tp_var.
 :- import force_flatten_loaded/0 from flatten.

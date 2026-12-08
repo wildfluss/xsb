@@ -1,0 +1,5 @@
+
+:- export expanded/1, generated/1, completed/0.
+:- use_term_expansion(expansion_provider).
+:- compiler_options([xpp_on]).
+source_fact(restarted).

@@ -1,0 +1,3 @@
+
+:- compiler_options([xpp_on]).
+source_fact(included_restart).

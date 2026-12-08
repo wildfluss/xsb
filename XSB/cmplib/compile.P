@@ -56,6 +56,7 @@ mc(Modname, Options) :-
 caller must rename it to .xwam */
 :- mode compile(+,+,+,+,+,?).
 compile(Modname,Basename,Extensions,Options,ToLoc,ExportList):- 
+        check_expansion_reentry,
 	stat_flag(CURRENT_INPUT, IStr),
 	stat_flag(CURRENT_OUTPUT, OStr),
 	catch(compile_internal(Modname,Basename,Extensions,Options,ToLoc,ExportList),E,

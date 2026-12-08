@@ -440,6 +440,24 @@ Y = bar(a)
 yes
 \end{verbatim}
 
+For ordinary source compilation, XSB also supports explicitly selected
+expansion providers.  A source directive
+\begin{verbatim}
+:- use_term_expansion(Provider).
+\end{verbatim}
+selects an already loaded module that supplies
+\texttt{term\_expansion(Input,Output,Context)}.  Selected providers are tried
+in declaration order before the existing \texttt{usermod:term\_expansion/2}
+and DCG fallback.  An optional \texttt{term\_expansion\_cleanup/1} callback
+removes provider state when parsing finishes, including on exceptions.
+The \texttt{term\_exp} module supplies \texttt{expansion\_context/3} and
+\texttt{prolog\_load\_context/2} for target-module, source-file, included-file,
+and session information.  Provider dependencies must be available before use;
+recursive source compilation while a scoped provider is active is rejected.
+See \texttt{XSB/docs/term-expansion-pita-changes.md} for lifecycle details,
+examples, and limitations.  The standalone \texttt{expand\_term/2} predicate
+retains its existing behavior.
+
 
 
 

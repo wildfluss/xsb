@@ -1,0 +1,4 @@
+/* Cleanup of other providers must still run when this one throws. */
+:- export term_expansion/3, term_expansion_cleanup/1.
+term_expansion(_,_,_) :- fail.
+term_expansion_cleanup(_) :- throw(expansion_cleanup_exception).

@@ -25,6 +25,24 @@
 
 :- export term_expansion/2.
 
+/* Compiler entry points and the public context accessors. */
+:- export begin_source_expansion/3, end_source_expansion/1,
+          push_expansion_file/1, pop_expansion_file/0,
+          restart_source_expansion/1, expand_source_term/2,
+          select_term_expansion/2, check_expansion_reentry/0,
+          prolog_load_context/2, expansion_context/3.
+
+:- import assertz/1, asserta/1, retract/1, retractall/1, (dynamic)/1 from assert.
+:- import current_predicate/1 from curr_sym.
+:- import gennum/1 from gensym.
+:- import findall/3 from setof.
+:- import check_atom/3, permission_error/4, instantiation_error/3,
+          type_error/4 from error_handler.
+:- import call/1, catch/3, throw/1, expand_term/2,
+          var/1, is_list/1, (:)/2 from standard.
+/* Predicate indicators must use the same structure symbol as curr_sym. */
+:- import (/)/2 from usermod.
+
 
 /* ----------------- end of file term_expansion.H --------------------- */
 

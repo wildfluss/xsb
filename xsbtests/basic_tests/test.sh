@@ -62,6 +62,7 @@ options=$2
 
 ../gentest.sh "$XEMU $options" gpp_test "test."
 ../gentest.sh "$XEMU $options" ensure_loaded_tst "test."
+../gentest.sh "$XEMU $options" term_expansion "test."
 
 
 cd preproc-opt

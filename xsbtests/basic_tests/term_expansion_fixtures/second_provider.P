@@ -1,0 +1,6 @@
+/* The first successful selected provider wins. */
+:- export term_expansion/3.
+term_expansion(Term,second(X),_) :-
+    functor(Term,source_fact,1), arg(1,Term,X).
+term_expansion(second_only,second(fallback),_).
+term_expansion(expanded(_),bad_reexpansion,_).

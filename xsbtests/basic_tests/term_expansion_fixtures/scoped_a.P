@@ -1,0 +1,12 @@
+
+:- export expanded/1, generated/1, completed/0, unchanged/0, grammar/3, second/1, legacy_output/0.
+:- use_term_expansion(expansion_provider).
+:- use_term_expansion(expansion_provider).
+:- use_term_expansion(second_provider).
+source_fact(root).
+:- include('term_expansion_fixtures/included.P').
+drop_me.
+unchanged.
+second_only.
+legacy_input.
+grammar(X) --> [X].

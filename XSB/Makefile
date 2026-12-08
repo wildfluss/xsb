@@ -44,7 +44,13 @@ lib::
 	@echo ""
 	cd lib; $(MAKE)
 
-cmplib::
+# Bootstrap the expansion runtime with the installed compiler before rebuilding
+# compile.P and parse.P, which depend on its new entry points.  This also works
+# when a source update is built using the distribution's older .xwam files.
+bootstrap_term_exp:
+	$(XSB) --nobanner --quietload -e "catch((compile('syslib/term_exp',[sysmod,optimize,quit_on_error])->halt;halt(1)),E,(writeln(E),halt(1)))."
+
+cmplib:: bootstrap_term_exp
 	@echo ""
 	cd cmplib; $(MAKE)
 
