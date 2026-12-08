@@ -1,3 +1,4 @@
+passed(before_explicit_selection)
 passed(expanded_root)
 passed(generated_root)
 passed(included_file)
@@ -12,8 +13,15 @@ passed(one_initialization)
 passed(provider_cleanup)
 passed(separate_provider)
 passed(unscoped_source)
+passed(renamed_hook_callable)
+passed(first_compile_with_import)
+passed(imported_hook_callable)
+passed(recompile_without_import)
+passed(no_stale_provider)
 error(broken,expansion_test_exception).
 passed(error_cleanup(broken))
+error(imported_hook,expansion_test_exception).
+passed(error_cleanup(imported_hook))
 error(unbound,instantiation_error).
 passed(error_cleanup(unbound))
 error(improper,type_error(list,[bad|tail])).

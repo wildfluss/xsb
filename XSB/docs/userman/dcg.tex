@@ -440,13 +440,20 @@ Y = bar(a)
 yes
 \end{verbatim}
 
-For ordinary source compilation, XSB also supports explicitly selected
-expansion providers.  A source directive
+For ordinary source compilation, XSB can select an already loaded expansion
+provider from a source import. When \verb|my_expander| exports
+\verb|term_expansion/3|, each of the following declarations selects it.
 \begin{verbatim}
-:- use_term_expansion(Provider).
+:- use_module(library(my_expander)).
+:- use_module(library(my_expander), [term_expansion/3]).
+:- import term_expansion/3 from my_expander.
 \end{verbatim}
-selects an already loaded module that supplies
-\texttt{term\_expansion(Input,Output,Context)}.  Selected providers are tried
+Selective imports also bind the listed predicates as usual. Importing only
+other predicates leaves expansion to the existing hooks. The explicit
+directive \verb|:- use_term_expansion(my_expander).| also selects the provider.
+Selection takes effect for following source terms and occurs once per provider
+in a compilation. The callback receives the input, output and expansion
+context. Selected providers are tried
 in declaration order before the existing \texttt{usermod:term\_expansion/2}
 and DCG fallback.  An optional \texttt{term\_expansion\_cleanup/1} callback
 removes provider state when parsing finishes, including on exceptions.

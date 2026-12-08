@@ -12,17 +12,11 @@ Load the PITA provider before compiling a client:
 ?- [pita].
 ```
 
-Put the following directive at the start of the client source, before its PITA
-constructs:
+The library declaration in the shipped examples selects PITA for the source
+being compiled. For example, save this model as `my_coin.pl`.
 
 ```prolog
-:- use_term_expansion(pita).
-```
-
-For example, save this complete program as `my_coin.pl`:
-
-```prolog
-:- use_term_expansion(pita).
+:- use_module(library(pita)).
 :- begin_lpad.
 
 heads(Coin):0.5 ; tails(Coin):0.5 :- toss(Coin), \+ biased(Coin).
@@ -43,10 +37,10 @@ P = 0.51.
 
 The compiler transforms the program in memory and can write `my_coin.xwam`.
 It does not create `my_coin.P`. The target module is named after the source
-file, just as for PITA's existing generated program. The existing PITA marker
-`:- pita.` and SWI compatibility directives may remain after the new directive.
-The new directive does not by itself start an LPAD region: keep `begin_lpad` /
-`end_lpad`, or the equivalent `begin_plp` / `end_plp` markers.
+file, just as for PITA's existing generated program. The PITA marker
+`:- pita.` and SWI compatibility directives may follow the library declaration.
+Use `begin_lpad` / `end_lpad`, or the equivalent `begin_plp` / `end_plp`
+markers, to delimit probabilistic clauses.
 
 The existing `pita:load/1` and `pita:parse/2` paths still write translated source
 when explicitly requested. This change does not register `.cpl` as a new native
@@ -56,13 +50,25 @@ XSB source extension. Direct consultation initially targets `.pl` and `.P`.
 
 ### Selecting a provider
 
-The compiler recognizes:
+For a loaded module that exports `term_expansion/3`, any of these source
+declarations selects its expander for subsequent terms.
 
 ```prolog
-:- use_term_expansion(Provider).
+:- use_module(library(my_expander)).
+:- use_module(library(my_expander), [term_expansion/3]).
+:- import term_expansion/3 from my_expander.
 ```
 
-`Provider` is an atom naming an already loaded module that supplies:
+The one-argument library form selects the compiler extension. Selective
+imports retain the normal runtime bindings for all listed predicates. For
+example, `:- import prob/2 from pita.` lets ordinary Prolog call PITA's query
+API. Importing the hook under a different local name makes it available for
+manual calls. Discovery uses the local name `term_expansion/3`.
+XSB resolves the provider from the source currently being parsed, so
+removing a hook import takes effect when recompiling a loaded client.
+
+The explicit directive `:- use_term_expansion(Provider).` also selects an
+already loaded module by name. Its callback is
 
 ```prolog
 term_expansion(+Input, -Output, +Context).
@@ -80,8 +86,8 @@ Selection takes effect for following source items in this compilation.
 Included files share its providers. A selection made inside an included file
 also lasts until the enclosing source finishes. Selecting the same provider
 again in one session is harmless and does not initialize it again. The
-selection directive itself is handled by the compiler rather than offered to
-selected providers.
+compiler handles declarations that select a provider before dispatching
+source terms to provider callbacks.
 
 Multiple providers are ordered alternatives, in selection order. The first
 successful callback determines the expansion. If all providers fail, XSB runs
@@ -269,7 +275,7 @@ Run the comparative test driver from the repository root:
 XSB/packages/pita/test_term_expansion.sh /path/to/XSB/bin/xsb /tmp/pita-expansion-logs
 ```
 
-The shell driver copies the enabled examples into temporary directories. Its
+The shell driver tests unchanged copies of the enabled examples. Its
 Prolog companion reuses the existing harness's `run/1` checks and records each
 query's structured answer. The same queries run through legacy translation,
 fresh direct consultation, and cached consultation in separate XSB processes.
@@ -280,11 +286,14 @@ arguments. No Python installation or parsing of printed query text is needed.
 The remaining comparisons and focused checks use `gentest.sh` and the new
 `test_term_expansion_old` reference, following the existing XSB test convention.
 They check 0.51/0.49/0.6 coin probabilities at `1e-9`, a zero-probability query,
-includes, recovery after a translation exception, and ordinary-source isolation.
-The shell driver also checks that direct loading creates no intermediate `.P`
-source. The optional second argument is a log directory; if omitted, a temporary
-log directory is created and retained. Test sources and bytecode are removed
-after the run. The existing harness's commented-out modes remain commented out;
+includes, recovery after a translation exception, the explicit selector, and
+an ordinary module that imports only `prob/2`. Another module defines its own
+LPAD delimiters to check that preloading PITA leaves other languages usable.
+The shell driver checks that every model produced a bytecode object, that
+cached consultation reused those objects, and that direct loading created
+no intermediate `.P` source. The optional second argument sets the log directory.
+By default the runner retains the logs in a temporary directory and removes
+test sources and bytecode after the run. The existing harness's commented-out modes remain commented out;
 these results do not claim coverage of every PITA feature.
 
 The new `basic_tests/term_expansion.P` regression is included in the existing XSB
@@ -294,7 +303,7 @@ invalid output, unavailable providers, prohibited nested compilation, and
 cleanup (including an exception in one provider's cleanup).
 
 Its 12 permanent fixtures represent the distinct provider modules, client
-modules, and include boundaries. Eight failing programs are generated as
+modules, and include boundaries. Nine failing programs are generated as
 temporary source files instead of being checked in separately. The `_old` file
 contains each named outcome and each expected error category, rather than one
 overall success message. Only exception stack traces and temporary filenames

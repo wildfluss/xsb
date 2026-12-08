@@ -5,27 +5,23 @@
 :- import concat_atom/2 from string.
 :- import cwd/1, cd/1 from shell.
 
-expansion_prepare_examples(Mode) :-
+expansion_prepare_examples :-
     pita_test_examples(Examples),
     getenv('PITA_TEST_SOURCE',Package),
-    expansion_copy_examples(Examples,Mode,Package).
+    expansion_copy_examples(Examples,Package).
 
-expansion_copy_examples([],_,_).
-expansion_copy_examples([Example|Examples],Mode,Package) :-
+expansion_copy_examples([],_).
+expansion_copy_examples([Example|Examples],Package) :-
     concat_atom([Package,'/examples/',Example,'.pl'],Source),
     concat_atom(['examples/',Example,'.pl'],Target),
-    expansion_copy_source(Source,Target,Mode),
-    expansion_copy_examples(Examples,Mode,Package).
+    expansion_copy_source(Source,Target),
+    expansion_copy_examples(Examples,Package).
 
-expansion_copy_source(Source,Target,Mode) :-
+expansion_copy_source(Source,Target) :-
     open(Source,read,Input),
     call_cleanup((open(Target,write,Output),
-                  call_cleanup(expansion_copy_input(Input,Output,Mode),close(Output))),
+                  call_cleanup(copyIOport(Input,Output),close(Output))),
                  close(Input)).
-
-expansion_copy_input(Input,Output,Mode) :-
-    (Mode == direct -> writeln(Output,':- use_term_expansion(pita).') ; true),
-    copyIOport(Input,Output).
 
 /* Run the original run/1 predicate, including its expected-result checks.
    Record structured answers instead of parsing the harness's printed text. */
@@ -93,15 +89,22 @@ expansion_same_args(N,A,B) :-
 expansion_prepare_focus :-
     expansion_write_source('focused/included.pl',[outcome(a):0.25]),
     expansion_write_source('focused/with_include.pl',[
-        (:- use_term_expansion(pita)),(:- begin_lpad),
+        (:- use_module(library(pita))),(:- begin_lpad),
         (:- include('included.pl')),(:- end_lpad)]),
     expansion_write_source('focused/broken.pl',[
-        (:- use_term_expansion(pita)),(:- begin_lpad),
+        (:- use_module(library(pita))),(:- begin_lpad),
         (:- throw(pita_translation_error))]),
-    expansion_write_source('focused/ordinary.P',[(:- export plain/1),plain(ok)]),
+    expansion_write_source('focused/ordinary.P',[
+        (:- export plain/1,coin_probability/1),(:- import prob/2 from pita),
+        plain(ok),(coin_probability(P) :- prob(coin:heads(coin),P))]),
+    expansion_write_source('focused/marker_only.pl',[
+        (:- export marker_fact/1),begin_lpad,end_lpad,(:- begin_lpad),
+        marker_fact(ok),(:- end_lpad)]),
+    expansion_write_source('focused/explicit_model.pl',[
+        (:- use_term_expansion(pita)),(:- begin_lpad),side(a):0.4,(:- end_lpad)]),
     getenv('PITA_TEST_SOURCE',Package),
     concat_atom([Package,'/examples/coin.pl'],Coin),
-    expansion_copy_source(Coin,'focused/coin.pl',direct).
+    expansion_copy_source(Coin,'focused/coin.pl').
 
 expansion_write_source(File,Terms) :-
     open(File,write,Stream),
@@ -130,7 +133,16 @@ expansion_focused :-
         (pita:prob(with_include:outcome(a),A),abs(A-0.25)<1.0e-9)),
     expansion_report(zero_probability,(pita:prob(with_include:outcome(b),Z),Z=:=0.0)),
     ['ordinary.P'],
-    expansion_report(ordinary_source,ordinary:plain(ok)).
+    expansion_report(ordinary_source,ordinary:plain(ok)),
+    expansion_report(runtime_import,
+        (ordinary:coin_probability(R),abs(R-0.51)<1.0e-9,
+         \+ current_predicate(ordinary:rule_n/1))),
+    ['marker_only.pl'],
+    expansion_report(marker_alone,
+        (marker_only:marker_fact(ok),\+ current_predicate(marker_only:rule_n/1))),
+    ['explicit_model.pl'],
+    expansion_report(explicit_provider,
+        (pita:prob(explicit_model:side(a),S),abs(S-0.4)<1.0e-9)).
 
 expansion_report(Name,Goal) :-
     (call(Goal) -> writeln(passed(Name)) ; writeln(failed(Name))).

@@ -60,9 +60,23 @@ run_session() {
     fi
 }
 
-run_session legacy legacy 'expansion_prepare_examples(legacy),expansion_results(legacy,answers)'
-run_session direct direct 'expansion_prepare_examples(direct),expansion_results(direct,answers)'
+# XSB replaces an object on recompilation. Check its identity for each source.
+model_objects() (
+    cd "$pita_test_dir/direct/examples"
+    for model in *.pl; do
+        ls -di "${model%.pl}.xwam" || exit 1
+    done
+)
+
+run_session legacy legacy 'expansion_prepare_examples,expansion_results(legacy,answers)'
+run_session direct direct 'expansion_prepare_examples,expansion_results(direct,answers)'
+model_objects > "$pita_test_dir/fresh_objects"
 run_session cached direct 'expansion_results(direct,cached_answers)'
+model_objects > "$pita_test_dir/cached_objects"
+if ! cmp "$pita_test_dir/fresh_objects" "$pita_test_dir/cached_objects"; then
+    echo "Cached consultation replaced a model object" >&2
+    exit 1
+fi
 
 (
     cd "$pita_test_dir"

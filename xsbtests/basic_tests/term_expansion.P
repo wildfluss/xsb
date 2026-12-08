@@ -1,7 +1,7 @@
 /* Compilation-scoped source transformations.  Results go through gentest.sh. */
 :- import prolog_load_context/2 from term_exp.
 :- import findall/3 from setof.
-:- import path_sysop/2 from file_io.
+:- import path_sysop/2, path_sysop/3 from file_io.
 :- import concat_atom/2 from string.
 
 test :-
@@ -15,6 +15,7 @@ test :-
 
 test_expansion :-
     load_fresh('term_expansion_fixtures/scoped_a'),
+    report(before_explicit_selection,scoped_a:expanded(imported)),
     report(expanded_root,scoped_a:expanded(root)),
     report(generated_root,scoped_a:generated(root)),
     report(included_file,scoped_a:expanded(included)),
@@ -27,11 +28,14 @@ test_expansion :-
     report(context_cleanup,\+ prolog_load_context(_,_)),
     findall(S,expansion_provider:event(S,begin),Begins),
     report(one_initialization,Begins=[Session]),
-    report(provider_cleanup,expansion_provider:event(Session,cleanup)),
+    findall(S,expansion_provider:event(S,cleanup),Cleanups),
+    report(provider_cleanup,Cleanups=[Session]),
     load_fresh('term_expansion_fixtures/scoped_b'),
     report(separate_provider,scoped_b:second(other)),
     load_fresh('term_expansion_fixtures/unscoped'),
     report(unscoped_source,unscoped:source_fact(ordinary)),
+    report(renamed_hook_callable,unscoped:manual_result),
+    test_recompile,
     test_errors,
     report(error_context_cleanup,\+ prolog_load_context(_,_)),
     load_fresh('term_expansion_fixtures/restart'),
@@ -51,25 +55,52 @@ load_fresh(File) :- compile(File), consult(File).
 report(Name,Goal) :-
     (call(Goal) -> writeln(passed(Name)) ; writeln(failed(Name))).
 
+test_recompile :-
+    temporary_source(Source,Object),
+    path_sysop(basename,Source,Module),
+    call_cleanup(recompile_without_import(Source,Module),
+                 (remove_if_present(Source),remove_if_present(Object))).
+
+recompile_without_import(Source,Module) :-
+    write_source_file(Source,[(:- export expanded/1,generated/1,completed/0,calls_hook/0),
+        (:- import term_expansion/3 from expansion_provider as term_expansion/3),
+        source_fact(first),
+        (calls_hook :- term_expansion(drop_me,[],unused))]),
+    load_fresh(Source),
+    report(first_compile_with_import,Module:expanded(first)),
+    report(imported_hook_callable,Module:calls_hook),
+    findall(S,expansion_provider:event(S,begin),Before),
+    write_source_file(Source,[(:- export source_fact/1),source_fact(second)]),
+    load_fresh(Source),
+    report(recompile_without_import,Module:source_fact(second)),
+    findall(S,expansion_provider:event(S,begin),After),
+    report(no_stale_provider,After==Before).
+
 /* Each failure needs its own compilation, but not its own checked-in file. */
 test_errors :-
     error_case(Name,Terms),
-    path_sysop(tmpfilename,Base),
-    concat_atom([Base,'.P'],Source),
-    concat_atom([Base,'.xwam'],Object),
+    temporary_source(Source,Object),
     call_cleanup(test_error(Name,Terms,Source),
                  (remove_if_present(Source),remove_if_present(Object))),
     fail.
 test_errors.
 
+temporary_source(Source,Object) :-
+    path_sysop(tmpfilename,Base),
+    concat_atom([Base,'.P'],Source),
+    concat_atom([Base,'.xwam'],Object).
+
 test_error(Name,Terms,Source) :-
-    open(Source,write,Stream),
-    call_cleanup(write_source([(:- export never/0)|Terms],Stream),close(Stream)),
+    write_source_file(Source,[(:- export never/0)|Terms]),
     catch((compile(Source) -> Result=no_error ; Result=compilation_failed),
           Error,Result=Error),
     error_kind(Result,Kind),
     write_canonical(error(Name,Kind)), writeln('.'),
     report(error_cleanup(Name),\+ prolog_load_context(_,_)).
+
+write_source_file(Source,Terms) :-
+    open(Source,write,Stream),
+    call_cleanup(write_source(Terms,Stream),close(Stream)).
 
 write_source([],_).
 write_source([Term|Terms],Stream) :-
@@ -85,6 +116,8 @@ remove_if_present(File) :-
     (file_exists(File) -> path_sysop(unlink,File) ; true).
 
 error_case(broken,[(:- use_term_expansion(expansion_provider)),throw_me]).
+error_case(imported_hook,[
+    (:- use_module(library(expansion_provider),[reset/0,term_expansion/3])),throw_me]).
 error_case(unbound,[(:- use_term_expansion(expansion_provider)),unbound_me]).
 error_case(improper,[(:- use_term_expansion(expansion_provider)),improper_me]).
 error_case(unbound_item,[(:- use_term_expansion(expansion_provider)),unbound_item]).

@@ -33,13 +33,15 @@
           prolog_load_context/2, expansion_context/3.
 
 :- import assertz/1, asserta/1, retract/1, retractall/1, (dynamic)/1 from assert.
-:- import current_predicate/1 from curr_sym.
+:- import current_predicate/1, predicate_property/2 from curr_sym.
+:- import member/2 from basics.
 :- import gennum/1 from gensym.
 :- import findall/3 from setof.
 :- import check_atom/3, permission_error/4, instantiation_error/3,
           type_error/4 from error_handler.
 :- import call/1, catch/3, throw/1, expand_term/2,
-          var/1, is_list/1, (:)/2 from standard.
+          var/1, nonvar/1, atom/1, functor/3, is_most_general_term/1,
+          is_list/1, (:)/2, (',')/2, (import)/1, use_module/2 from standard.
 /* Predicate indicators must use the same structure symbol as curr_sym. */
 :- import (/)/2 from usermod.
 

@@ -108,6 +108,14 @@ check_expansion_reentry :-
    Generated items are parsed directly, rather than expanded recursively. */
 expand_source_term((:- use_term_expansion(Provider)),
                    (:- use_term_expansion(Provider))) :- !.
+/* Resolve source imports before offering the directive to an active provider.
+   A selective import also goes through the parser's normal symbol handling. */
+expand_source_term((:- use_module(library(Provider))),
+                   (:- use_term_expansion(Provider))) :-
+        exports_expansion_hook(Provider), !.
+expand_source_term((:- Import),[(:- Import),(:- use_term_expansion(Provider))]) :-
+        imports_expansion_hook(Import,Provider),
+        exports_expansion_hook(Provider), !.
 expand_source_term(Term,Expanded) :-
         current_expansion_context(Context),
         Context = expansion_context(Session,_,_,_),
@@ -116,6 +124,30 @@ expand_source_term(Term,Expanded) :-
         check_expansion_output(Expanded).
 expand_source_term(Term,Expanded) :-
         expand_term(Term,Expanded).
+
+exports_expansion_hook(Provider) :-
+        atom(Provider),
+        current_predicate(Provider:term_expansion/3),
+        predicate_property(Provider:term_expansion(_,_,_),exported).
+
+imports_expansion_hook(use_module(Module,Imports),Provider) :-
+        is_list(Imports), member(Spec,Imports), expansion_hook_spec(Spec),
+        (Module = library(Provider) -> true ; Provider = Module).
+imports_expansion_hook(import(from(Imports,Provider)),Provider) :-
+        comma_imports_expansion_hook(Imports).
+imports_expansion_hook(import(as(from(Spec,Provider),Alias)),Provider) :-
+        Spec == term_expansion/3, Alias == Spec.
+
+comma_imports_expansion_hook(Imports) :-
+        nonvar(Imports),
+        (Imports = (Left,Right)
+         -> (comma_imports_expansion_hook(Left) ; comma_imports_expansion_hook(Right))
+         ; expansion_hook_spec(Imports)).
+
+/* XSB accepts predicate indicators and most-general callable skeletons. */
+expansion_hook_spec(Spec) :- Spec == term_expansion/3, !.
+expansion_hook_spec(Spec) :-
+        nonvar(Spec), functor(Spec,term_expansion,3), is_most_general_term(Spec).
 
 check_expansion_output(Term) :-
         (var(Term)
