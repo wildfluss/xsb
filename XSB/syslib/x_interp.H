@@ -83,8 +83,7 @@
 :- import cancel_sleeper_thread/0,start_sleeper_thread/1, stat_walltime/1 from machine.
 :- import token_type/2 from xsb_read.
 :- import misc_error/2, default_error_handler/1 from error_handler.
-:- import thread_get_signal/1 from mutex_xsb.
-:- import thread_peek_signal/1 from mutex_xsb.
+:- import thread_take_signal/1 from mutex_xsb.
 :- import repeat/0 from standard.
 
 :- import lazy_reeval_trap/1 from increval.

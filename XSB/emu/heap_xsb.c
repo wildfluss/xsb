@@ -244,7 +244,9 @@ static int print_anyway = 0 ;
 int garbage_collecting = 0;
 
 /* Whether to garbage collect strings on this heap gc or not. */
+#ifndef MULTI_THREAD
 int gc_strings = FALSE;
+#endif
 
 DllExport int force_string_gc = FALSE; /* flag set when string space has expanded a lot */
 size_t last_string_space_size = 100000;
@@ -252,7 +254,7 @@ size_t last_assert_space_size = 10000;
 #define AUTO_STRING_GC_NTH 10
 
 /******* When to GC string space? *************/
-int should_gc_strings() {
+int should_gc_strings(CTXTdecl) {
   static int till_forced_string_gc = 1;  /* string collect first time */
 
   /* every AUTO_STRING_GC_NTH time that heap gc is done, regardless */
@@ -720,7 +722,7 @@ int gc_heap(CTXTdeclc int arity, int ifStringGC)
     }
 
     gc_strings = ifStringGC; /* default */
-    gc_strings = should_gc_strings();  // collect strings for any reason?
+    gc_strings = should_gc_strings(CTXT);  // collect strings for any reason?
     marked = mark_heap(CTXTc arity, &marked_dregs);
     
     end_marktime = cpu_time();

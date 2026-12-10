@@ -1,4 +1,4 @@
-/* File:      call_xsb_i.h
+/* File:      call_xsb.c
 ** Author(s): Xu, Warren, Sagonas, Swift
 ** Contact:   xsb-contact@cs.sunysb.edu
 ** 
@@ -33,8 +33,10 @@
 #include "cell_xsb.h"
 #include "error_xsb.h"
 #include "psc_xsb.h"
+#include "inst_xsb.h"
+#include "loader_xsb.h"
 
-extern void intercept(CTXTdeclc Psc);
+extern int intercept(CTXTdeclc Psc);
 
 /* load argument registers with fields of a term, and set pcreg to
    term's entry point, to effect an execute */
@@ -67,8 +69,8 @@ int prolog_call0(CTXTdeclc Cell term)
 #ifdef CP_DEBUG
     pscreg = psc;
 #endif
-    pcreg = get_ep(psc);
-    if (asynint_val) intercept(CTXTc psc);
+    if (!XSB_ASYNINT_LOAD(asynint_val) || !intercept(CTXTc psc))
+      pcreg = initialized_predicate_ep(psc);
     return TRUE;
 }
 

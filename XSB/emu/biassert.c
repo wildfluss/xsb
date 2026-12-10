@@ -3938,7 +3938,7 @@ void init_standard_cgc_blocks(void) {
   standard_cgc_block_end_gl = (CPtr) (get_ep(psc) +  ZOOM_FACTOR * 0x94);
 }
 
-/* call cleanup:
+/* Original call_cleanup/2 bytecode
      inst(0x30e690, test_heap, 2, 2000), 
      inst(0x30e698, try, 2, 0x30e6a8), 
      inst(0x30e6a0, trust, 2, 0x30e724), 
@@ -3947,11 +3947,25 @@ void init_call_cleanup(void) {
   Psc psc;
   int new;
 
+  /* Previous lookup for the choice point in call_cleanup/2.
   psc = ((Pair)insert("call_cleanup", 2, 
 		      pair_psc(insert_module(0, "standard")), &new))-> psc_ptr;
   //  printf("ep %x trust %x @trust %x addr %x\n",get_ep(psc),(CPtr) (get_ep(psc) + 0x10),
   //	  * (pb) (get_ep(psc) + 0x10),* (CPtr) (get_ep(psc) + 0x14));
   call_cleanup_gl = (CPtr) (get_ep(psc) +  ZOOM_FACTOR * 0x10);
+  */
+
+  /* Cuts and throws recognize the helper's choice point by its trust instruction.
+     Older bootstrap copies of standard.xwam keep it in call_cleanup/2. */
+  Psc standard = pair_psc(insert_module(0, "standard"));
+  psc = ((Pair)insert("$$call_cleanup", 3, standard, &new))->psc_ptr;
+  if (get_type(psc) != T_PRED)
+    psc = ((Pair)insert("call_cleanup", 2, standard, &new))->psc_ptr;
+
+  call_cleanup_gl = (CPtr)(get_ep(psc) + ZOOM_FACTOR * 0x10);
+  if (cell_opcode(call_cleanup_gl) != trust ||
+      cell_operand3(call_cleanup_gl) != get_arity(psc))
+    xsb_exit("Unexpected choice point for standard call_cleanup");
 }
 
 #ifdef MULTI_THREAD

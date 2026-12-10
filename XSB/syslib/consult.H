@@ -44,6 +44,7 @@
         (thread_private)/1,
         cvt_canonical/2.
 :- export load_dyna/1.
+:- import xsb_sys_mutex_lock/1,xsb_sys_mutex_unlock/1 from thread.
 :- export load_dynca/2.
 :- export
         record_file_consultloaded/1,

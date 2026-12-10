@@ -787,13 +787,13 @@ char *init_para(CTXTdeclc int flag, int argc, char *argv[]) {
       break;
     case 'T': 
       flags[HITRACE] = 1;
-      asynint_val |= MSGINT_MARK; 
+      XSB_ASYNINT_OR(asynint_val, MSGINT_MARK);
       break;
     case 't': 
 #ifdef DEBUG_VM
       flags[PIL_TRACE] = 1;
       flags[HITRACE] = 1;
-      asynint_val |= MSGINT_MARK;
+      XSB_ASYNINT_OR(asynint_val, MSGINT_MARK);
 #else
       xsb_initialization_exit("-t option unavailable for this executable (non-debug mode)");
 #endif
@@ -1032,7 +1032,7 @@ void init_thread_structures(CTXTdecl)
   int i;
   
   asynint_code = 0;
-  asynint_val = 0;
+  XSB_ASYNINT_STORE(asynint_val, 0);
 
   pdl.low = NULL; pdl.high = NULL; pdl.size = 0, pdl.init_size = (size_t) flags[THREAD_PDLSIZE];
   tcpstack.low = NULL; tcpstack.high = NULL; tcpstack.size = 0, tcpstack.init_size = (size_t) flags[THREAD_TCPSIZE];
@@ -1074,6 +1074,7 @@ void init_thread_structures(CTXTdecl)
   asrtBuff->Loc = NULL;
   asrtBuff->BLim = 0;
   asrtBuff->Size = 0;
+  th->loader_lock_depth = 0;
   i_have_dyn_mutex = 0;
 
   last_answer = (VarString *)mem_alloc(sizeof(VarString),OTHER_SPACE);
@@ -1271,6 +1272,17 @@ void init_thread_structures(CTXTdecl)
   th->last_ans = 1;
   pthread_cond_init( &th->cond_var, NULL );
 #endif
+  th->enable_cancel = (th == main_thread_gl);
+  th->to_be_cancelled = FALSE;
+  th->_wam_initialized = FALSE;
+  th->_xsb_segfault_message = xsb_default_segfault_msg;
+  th->_simplification_depth = 0;
+  th->_read_canonical_return_location = NULL;
+  th->_gc_strings = FALSE;
+  th->_SL_header = NULL;
+  th->_SL_max_level = 0;
+  th->queue_operation_active = 0;
+  th->queue_operation_interrupt = 0;
   th->cond_var_ptr = NULL;
 
   for (i = 0;i <= 20;i++) 
@@ -1280,6 +1292,9 @@ void init_thread_structures(CTXTdecl)
 
 void cleanup_thread_structures(CTXTdecl)
 {
+  void tstFreeDynStacks(CTXTdecl);
+  tstFreeDynStacks(CTXT);
+
   free(glstack.low) ;
   free(tcpstack.low) ;
   free(complstack.low) ;

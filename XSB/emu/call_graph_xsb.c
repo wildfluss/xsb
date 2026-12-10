@@ -73,8 +73,8 @@
 extern int prolog_call0(CTXTdeclc Cell);
 extern int prolog_code_call(CTXTdeclc Cell, int);
 extern BTNptr TrieNodeFromCP(CPtr);
-extern ALNptr traverse_variant_answer_trie( VariantSF, CPtr, CPtr) ;
-extern Cell list_of_answers_from_answer_list(VariantSF,int,int,ALNptr);
+extern ALNptr traverse_variant_answer_trie(CTXTdeclc VariantSF, CPtr, CPtr) ;
+extern Cell list_of_answers_from_answer_list(CTXTdeclc VariantSF,int,int,ALNptr);
 
 /* 
 Terminology: outedge -- pointer to calls that depend on call: affects
@@ -840,7 +840,7 @@ void find_the_visitors(CTXTdeclc VariantSF subgoal) {
 	  if (subgoal != get_subgoal_frame_for_answer_trie_cp(CTXTc TrieNodeFromCP(cp_root),cp_root))
 	    xsb_warn(CTXTc "find_the_visitors 3: different subgoal %p %p\n",
 		     cp_root,get_subgoal_frame_for_answer_trie_cp(CTXTc TrieNodeFromCP(cp_root),cp_root));
-	  ALNlist = traverse_variant_answer_trie(subgoal, cp_root,cp_outer_iter);
+	  ALNlist = traverse_variant_answer_trie(CTXTc subgoal, cp_root,cp_outer_iter);
 	  ans_subst_num = (int)int_val(cell(cp_root + CP_SIZE + 1)) ;  // account for sf ptr of trie root cp
 	  //	  attv_num = (int)int_val(cell(breg+CP_SIZE+1+ans_subst_num)) + 1;;
 	  attv_num = 0;   // TES: FIX!
@@ -849,7 +849,7 @@ void find_the_visitors(CTXTdeclc VariantSF subgoal) {
 		 cp_root,cp_first,cp_outer_iter,ans_subst_num,breg+CP_SIZE, 
 		 attv_num,cp_hreg(cp_root) - (CPtr)(glstack.low)); 
 #endif
-	  listHead = list_of_answers_from_answer_list(subgoal,ans_subst_num,attv_num,ALNlist);
+	  listHead = list_of_answers_from_answer_list(CTXTc subgoal,ans_subst_num,attv_num,ALNlist);
 	  if (listHead) { 
 	    // Free ALNlist;
 	    cp_pcreg(cp_outer_iter) = (byte *) &completed_trie_member_inst;

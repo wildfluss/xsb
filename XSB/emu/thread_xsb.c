@@ -96,6 +96,23 @@ int max_threads_glc;
 
 #include <errno.h>
 
+/* The caller owns the queue and the compiled assertion buffer. */
+static void enqueue_buffered_message(CTXTdeclc XSB_MQ_Ptr queue, int space)
+{
+  size_t size = sizeof(MQ_Cell) + asrtBuff->Size;
+  MQ_Cell_Ptr cell = mem_calloc(size, 1, space);
+  cell->size = size;
+  cell->prev = queue->last_message;
+  memcpy(cell + 1, asrtBuff->Buff, asrtBuff->Size);
+  if (cell->prev)
+    cell->prev->next = cell;
+  else
+    queue->first_message = cell;
+  queue->last_message = cell;
+  queue->size++;
+}
+
+
 int emuloop(CTXTdeclc byte *startaddr);
 void cleanup_thread_structures(CTXTdecl);
 void init_machine(CTXTdeclc int, int, int, int);
@@ -326,6 +343,63 @@ static void init_mq_table(void)
 
 void check_deleted( th_context* , int id, XSB_MQ_Ptr , op_type );
 
+/* Queue predicates are changed under mq_mutex. Publish notifications under
+ * queue_wait_mutex too: wait_on_queue releases mq_mutex before atomically
+ * waiting. A separate mutex avoids nesting th_mutex during thread exit. */
+pthread_mutex_t queue_wait_mutex = PTHREAD_MUTEX_INITIALIZER;
+static void wake_queue(pthread_cond_t *condition) {
+  pthread_mutex_lock(&queue_wait_mutex);
+  pthread_cond_broadcast(condition);
+  pthread_mutex_unlock(&queue_wait_mutex);
+}
+
+/* A receive decodes executable message code while mq_mutex remains held.
+ * A signal handler also receives a message and overwrites current_mq_cell.
+ * Sending also retains asrtBuff across Prolog calls after code_to_buff.
+ * Defer delivery until the cell is accepted, the message is sent, or we wait.
+ * Use queue_wait_mutex, never th_mutex: thread exit acquires queue locks while
+ * holding th_mutex. Interrupt publication uses this same mutex. */
+static void queue_operation_begin(th_context *th) {
+  pthread_mutex_lock(&queue_wait_mutex);
+  th->queue_operation_active = 1;
+  th->queue_operation_interrupt |= XSB_ASYNINT_LOAD(th->_asynint_val) & THREADINT_MARK;
+  XSB_ASYNINT_AND(th->_asynint_val, ~THREADINT_MARK);
+  pthread_mutex_unlock(&queue_wait_mutex);
+}
+
+static void queue_operation_end_locked(th_context *th) {
+  th->queue_operation_active = 0;
+  XSB_ASYNINT_OR(th->_asynint_val, th->queue_operation_interrupt);
+  th->queue_operation_interrupt = 0;
+}
+
+static void queue_operation_end(th_context *th) {
+  pthread_mutex_lock(&queue_wait_mutex);
+  queue_operation_end_locked(th);
+  pthread_mutex_unlock(&queue_wait_mutex);
+}
+
+/* queue_wait_mutex protects delivery, cancellation state and the wait condition. */
+static void mark_thread_interrupt_locked(th_context *target)
+{
+  if (target->queue_operation_active)
+    target->queue_operation_interrupt |= THREADINT_MARK;
+  else
+    XSB_ASYNINT_OR(target->_asynint_val, THREADINT_MARK);
+  if (target->cond_var_ptr)
+    pthread_cond_broadcast(target->cond_var_ptr);
+}
+
+static void publish_thread_interrupt(th_context *target)
+{
+  pthread_mutex_lock(&queue_wait_mutex);
+  if (target->enable_cancel)
+    mark_thread_interrupt_locked(target);
+  else
+    target->to_be_cancelled = TRUE;
+  pthread_mutex_unlock(&queue_wait_mutex);
+}
+
 /* releasing the space for messages from a message queue (as opposed
    to the queue structure itself)  */
 void queue_dealloc( XSB_MQ_Ptr q )
@@ -338,7 +412,7 @@ void queue_dealloc( XSB_MQ_Ptr q )
 	while( p != NULL )
 	{
 		p1 = p->next;
-		mem_dealloc( p, p->size, BUFF_SPACE );
+		mem_dealloc( p, p->size, THREAD_SPACE );
 		p = p1;
 	}
 /* can't deallocate the memory of the term queue, as there may be
@@ -389,9 +463,9 @@ void destroy_message_queue(CTXTdeclc int mqid) {
     /* if there are threads waiting in the queue, mark it
        as deleted, wake up the thread, and let the last
        one really delete it */
+    wake_queue(&xsb_mq->mq_has_messages);
+    wake_queue(&xsb_mq->mq_has_free_cells);
     pthread_mutex_unlock( &xsb_mq->mq_mutex );
-    pthread_cond_broadcast( &xsb_mq->mq_has_messages );
-    pthread_cond_broadcast( &xsb_mq->mq_has_free_cells );
   }
 }
 
@@ -578,6 +652,8 @@ static void copy_pflags( th_context *to, th_context *from )
 
 	for( i = 0; i < MAX_PRIVATE_FLAGS; i++ )
 		to->_pflags[i] = from->_pflags[i];
+	if ((Integer)to->_pflags[CURRENT_INPUT] < 0)
+		to->_pflags[CURRENT_INPUT] = 0;
 }
 
 /*-------------------*/
@@ -768,7 +844,7 @@ void init_system_threads( th_context *ctxt )
 }
 
 /* * * * * * */
-void init_system_mutexes( void )
+static void initialize_system_mutexes( void )
 {
 	int i;
 	pthread_mutexattr_t attr_std;
@@ -801,6 +877,12 @@ void init_system_mutexes( void )
 }
 
 /*-------------------------------------------------------------------------*/
+void init_system_mutexes(void)
+{
+  static pthread_once_t initialized = PTHREAD_ONCE_INIT;
+  pthread_once(&initialized, initialize_system_mutexes);
+}
+
 /* Routines for dynamic user mutexes. It may at first seem strange to
    have MUTEX_DYNMUT guard the creation and deletion of mutexes, but
    since the mutexes are held in a doubly linked list that is
@@ -887,9 +969,25 @@ void mutex_unlock_all(CTXTdecl) {
   }
 }
 
+/* Autoload can recurse from Prolog into the C loader. Keep its acquisition
+   count in the owning engine so thread exit can release every level. */
+int loader_lock(CTXTdecl) {
+  int rc = pthread_mutex_lock(MUTARRAY_MUTEX(MUTEX_LOAD_UNDEF));
+  if (!rc) th->loader_lock_depth++;
+  return rc;
+}
+
+int loader_unlock(CTXTdecl) {
+  int rc = pthread_mutex_unlock(MUTARRAY_MUTEX(MUTEX_LOAD_UNDEF));
+  if (!rc) th->loader_lock_depth--;
+  return rc;
+}
+
 /* Unlocks all system and user mutexes held by a thread */
 void release_held_mutexes(CTXTdecl) {
   int i;
+
+  while (th->loader_lock_depth) loader_unlock(CTXT);
 
   //  printf("releasing held mutexes\n");
   for( i = 0; i <=  LAST_REC_MUTEX ; i++ ) {
@@ -967,6 +1065,7 @@ void check_deleted( th_context *th, int id, XSB_MQ_Ptr q, op_type op )
 	  if( q->id != id || q->deleted )
 	  {
 	    //	    printf("warning! check_deleted thread %d queue %d\n",xsb_thread_entry,q-mq_table);
+		q->mutex_owner = -1;
 		pthread_mutex_unlock( &q->mq_mutex );
 	  	if( op == MESG_SEND )
 		{	arg = arity = 2;
@@ -989,6 +1088,8 @@ void check_deleted( th_context *th, int id, XSB_MQ_Ptr q, op_type op )
 	  }
 }
 
+#include "queue_audit.h"
+
 /* waiting on message queues */
 /* returns TRUE if thread was signaled */
 int wait_on_queue( th_context *th, XSB_MQ_Ptr q, op_type send )
@@ -1010,29 +1111,43 @@ int wait_on_queue( th_context *th, XSB_MQ_Ptr q, op_type send )
 		pred = "thread_get_message";
 	}
 
-	/* so that the signal handler can wake up the thread */
-	th->cond_var_ptr = cond_var;
+	queue_audit_pause(q,3);
 	q->n_threads++;
-	if( !q->deleted ) {
+	pthread_mutex_lock(&queue_wait_mutex);
+	queue_operation_end_locked(th);
+	th->cond_var_ptr = cond_var;
+	if( !q->deleted && !(XSB_ASYNINT_LOAD(asynint_val) & THREADINT_MARK) ) {
 	  q->mutex_owner = -1;
-	  //	  printf("thread %d waiting on condition %s for queue %d\n",xsb_thread_entry,pred,q-mq_table);
-	  status = pthread_cond_wait(cond_var,&q->mq_mutex);
+	  pthread_mutex_unlock(&q->mq_mutex);
+	  queue_audit_observe(q,4);
+	  status = pthread_cond_wait(cond_var,&queue_wait_mutex);
+	  pthread_mutex_unlock(&queue_wait_mutex);
+	  queue_audit_pause(q,5);
+	  pthread_mutex_lock(&q->mq_mutex);
 	  if (status) printf("pthread_cond_wait error in wait_on_queue: %d\n",status);
 	  q->mutex_owner = xsb_thread_entry;
+	  pthread_mutex_lock(&queue_wait_mutex);
 	}
-	q->n_threads--;
         th->cond_var_ptr = NULL;
+	pthread_mutex_unlock(&queue_wait_mutex);
+	q->n_threads--;
 
 	/* check for thread interrupt */
-       	if( asynint_val & THREADINT_MARK )
+	if( XSB_ASYNINT_LOAD(asynint_val) & THREADINT_MARK )
         {
 	  //	  	  printf("warning! Thread signal\n");
+          /* Snapshot before unlocking: other waiters mutate this packed word,
+           * and the queue may be reclaimed/reused as soon as we let it go. */
+          int reclaim_queue = q->deleted && q->n_threads == 0;
+	  q->mutex_owner = -1;
 	  pthread_mutex_unlock( &q->mq_mutex );
+	  if (reclaim_queue) queue_dealloc(q);
 	  return TRUE;
 	}
 	if( q->deleted )
 	{
 	  //	  printf("queue %d deleted\n",q-mq_table);
+		q->mutex_owner = -1;
 		if( q->n_threads == 0 )
 		{	pthread_mutex_unlock( &q->mq_mutex );
 			queue_dealloc( q );
@@ -1042,6 +1157,7 @@ int wait_on_queue( th_context *th, XSB_MQ_Ptr q, op_type send )
   		iq = makeint((Integer)(q)); 
 		xsb_existence_error( th, "message queue", iq, pred, 2, 2 );
 	}
+	queue_operation_begin(th);
 	return FALSE;
 }
 
@@ -1090,6 +1206,11 @@ xsbBool xsb_thread_request( CTXTdecl )
 	xsbBool success = TRUE;
 	switch( request_num )
 	{
+#ifdef XSB_QUEUE_AUDIT
+        case XSB_QUEUE_AUDIT_REQUEST: return queue_audit_request(CTXT);
+#endif
+        case THREAD_QUEUE_SEND_BEGIN: queue_operation_begin(th); return TRUE;
+        case THREAD_QUEUE_SEND_END: queue_operation_end(th); return TRUE;
 	    /* Flags use default values, params have explicit
 	       parameters sent in */
 	case XSB_THREAD_CREATE_FLAGS:
@@ -1099,6 +1220,7 @@ xsbBool xsb_thread_request( CTXTdecl )
 	  break;
 
 	case XSB_THREAD_EXIT: {
+          loader_release_initializations(CTXT);
 	  int retract_aliases = 0;
 
 	  //	  printf("thread exiting %d\n",xsb_thread_entry);
@@ -1288,14 +1410,14 @@ xsbBool xsb_thread_request( CTXTdecl )
 #ifdef DEBUG_MUTEXES
 	  fprintf( stddbg, "S LOCK(%" Intfmt ")\n", (Integer)id );
 #endif
-	  rc = pthread_mutex_lock( MUTARRAY_MUTEX(id) );
+	  rc = id == MUTEX_LOAD_UNDEF ? loader_lock(CTXT) : pthread_mutex_lock(MUTARRAY_MUTEX(id));
 #ifdef DEBUG_MUTEXES
 	  fprintf( stddbg, "RC=%" Intfmt "\n", (Integer)rc );
 #endif
 	  break;
 	case XSB_SYS_MUTEX_UNLOCK:
 	  id = ptoc_int(CTXTc 2);
-	  rc = pthread_mutex_unlock( MUTARRAY_MUTEX(id) );
+	  rc = id == MUTEX_LOAD_UNDEF ? loader_unlock(CTXT) : pthread_mutex_unlock(MUTARRAY_MUTEX(id));
 	  break;
 
 	case XSB_ENSURE_ONE_THREAD:
@@ -1337,33 +1459,60 @@ xsbBool xsb_thread_request( CTXTdecl )
 
 	case XSB_THREAD_INTERRUPT: {
 	  th_context *	ctxt_ptr;
-	  i = ptoc_int(CTXTc 2);
-	  if( VALID_THREAD(i) ) {
-	    pthread_mutex_lock( &th_mutex );
+          Integer interrupt_id = iso_ptoc_int(CTXTc 2,"thread_interrupt/1");
+	  pthread_mutex_lock( &th_mutex );
+	  if( VALID_THREAD(interrupt_id) ) {
             SYS_MUTEX_INCR( MUTEX_THREADS );
-	    ctxt_ptr = th_vec[THREAD_ENTRY(i)].ctxt;
-	    if( ctxt_ptr )
-	    {   if( ctxt_ptr->enable_cancel )
-	    	{	ctxt_ptr->_asynint_val |= THREADINT_MARK;
-		  //	    		pthread_kill( th_vec[THREAD_ENTRY(i)].tid, SIGABRT );
-		  //#ifdef WIN_NT
-			{	pthread_cond_t *pcond = ctxt_ptr->cond_var_ptr;
-			  if( pcond != NULL ) {
-			    //			    printf("broadcasting on %p\n",pcond);
-			    pthread_cond_broadcast( pcond );
-			  }
-			}
-			//#endif
-	    	}
-		else
-			ctxt_ptr->to_be_cancelled = TRUE;
-            }
+	    ctxt_ptr = th_vec[THREAD_ENTRY(interrupt_id)].ctxt;
+	    if (ctxt_ptr)
+	      publish_thread_interrupt(ctxt_ptr);
 	    pthread_mutex_unlock( &th_mutex );
 	  } else {
-	    bld_int(reg+2,i);
+            pthread_mutex_unlock(&th_mutex);
+	    bld_int(reg+2,interrupt_id);
 	    xsb_permission_error(CTXTc "thread_interrupt","invalid_thread",
-				   reg[2],"xsb_thread_interrupt",1); 
+				   reg[2],"xsb_thread_interrupt",1);
 	  }
+	  break;
+	}
+
+	/* Keep the full incarnation live from enqueue through interrupt publication.
+	   Exit takes the same lock order: thread table before private queue. */
+	case XSB_THREAD_SIGNAL: {
+	  Integer id = iso_ptoc_int(CTXTc 2,"thread_signal/2");
+	  XSB_MQ_Ptr queue;
+	  for (;;) {
+	    pthread_mutex_lock(&th_mutex);
+	    SYS_MUTEX_INCR(MUTEX_THREADS);
+	    if (!VALID_THREAD(id) || !th_vec[THREAD_ENTRY(id)].ctxt) {
+	      pthread_mutex_unlock(&th_mutex);
+	      xsb_existence_error(CTXTc "thread",reg[2],"thread_signal",2,1);
+	    }
+	    queue = &mq_table[THREAD_ENTRY(id) + max_threads_glc];
+	    lock_message_queue(queue,"thread_signal");
+	    if (queue->id != id + max_threads_glc || queue->deleted) {
+	      unlock_message_queue(queue,"thread_signal");
+	      pthread_mutex_unlock(&th_mutex);
+	      xsb_existence_error(CTXTc "thread",reg[2],"thread_signal",2,1);
+	    }
+	    if (queue->max_size == MQ_UNBOUNDED || queue->size < queue->max_size)
+	      break;
+	    /* Keep mq_mutex through wait registration to avoid losing a dequeue. */
+	    pthread_mutex_unlock(&th_mutex);
+	    if (wait_on_queue(th,queue,MESG_SEND)) {
+	      ctop_int(CTXTc 4,1);
+	      return TRUE;
+	    }
+	    unlock_message_queue(queue,"thread_signal");
+	  }
+	  enqueue_buffered_message(CTXTc queue,THREAD_SPACE);
+	  wake_queue(&queue->mq_has_messages);
+	  queue_audit_pause(queue,2);
+	  publish_thread_interrupt(th_vec[THREAD_ENTRY(id)].ctxt);
+	  unlock_message_queue(queue,"thread_signal");
+	  pthread_mutex_unlock(&th_mutex);
+	  queue_operation_end(th);
+	  ctop_int(CTXTc 4,0);
 	  break;
 	}
 
@@ -1455,8 +1604,7 @@ xsbBool xsb_thread_request( CTXTdecl )
 	  int id = ptoc_int(CTXTc 2);
 	  XSB_MQ_Ptr message_queue;
           int index = THREAD_ENTRY(id);
-	  MQ_Cell_Ptr this_cell;
-	  
+
 	  message_queue = &mq_table[index];
 
 	  lock_message_queue(message_queue,"thread_send_message");
@@ -1464,40 +1612,22 @@ xsbBool xsb_thread_request( CTXTdecl )
 	  check_deleted(th, id, message_queue, MESG_SEND);
 	  while (message_queue->max_size != MQ_UNBOUNDED 
 		  && message_queue->size >= message_queue->max_size) {
-	    if( wait_on_queue( th, message_queue, MESG_SEND ) )
-	      return success ;	    // return if thread was signalled
+	    if( wait_on_queue( th, message_queue, MESG_SEND ) ) {
+	      ctop_int(CTXTc 4,1);
+	      return success;
+	    }
 	   }
 
 	  check_message_queue(message_queue,"tsm1");
 
-	  this_cell = mem_calloc(asrtBuff->Size+sizeof(MQ_Cell),1,THREAD_SPACE);
-	  this_cell->prev = message_queue->last_message;
-	  //	  printf("start thread %d sending queue %d owner %d (last %p prev %p)\n",
-	  // xsb_thread_entry,index,message_queue->mutex_owner,
-	  // message_queue->last_message,this_cell->prev);
-	  this_cell->next = 0;
-	  this_cell->size = asrtBuff->Size+sizeof(MQ_Cell);
-	  /* Moves assert buffer to word just after MQ_Cell */
-	  memmove(this_cell+1,asrtBuff->Buff,asrtBuff->Size); 
-
-	  if (message_queue->last_message) 
-	    (message_queue->last_message)->next = this_cell;
-	  message_queue->last_message = this_cell;
-	  message_queue->size++;
-	  
-	  //	  printf("thread %d sending queue %d owner %d (new cell %p prev %p last %p)\n",
-	  // xsb_thread_entry,index,message_queue->mutex_owner,
-	  // this_cell,this_cell->prev,message_queue->last_message);
-
-	  if (!message_queue->first_message) {
-	    message_queue->first_message = this_cell;
-	  }
-
-	  unlock_message_queue(message_queue,"thread_send_message");
+	  enqueue_buffered_message(CTXTc message_queue,THREAD_SPACE);
 
 	  /* Need to broadcast whenever you add a new message `as
 	     threads may be waiting at the end of a non-full queue*/
-	  pthread_cond_broadcast(&message_queue->mq_has_messages);
+	  wake_queue(&message_queue->mq_has_messages);
+	  unlock_message_queue(message_queue,"thread_send_message");
+          queue_operation_end(th);
+	  ctop_int(CTXTc 4,0);
 	  break;
 	}
 
@@ -1517,13 +1647,18 @@ case THREAD_TRY_MESSAGE: {
              in THREAD_ACCEPT_MESSAGE */
 
 	  check_deleted(th, id, message_queue, MESG_RECV);
+          queue_operation_begin(th);
 	  while (!message_queue->first_message) {
-	    if(  wait_on_queue( th, message_queue, MESG_RECV ) )
-		return success ;	    
+	    if(  wait_on_queue( th, message_queue, MESG_RECV ) ) {
+		ctop_int(CTXTc 4,1);
+		return success;
+	    }
 	  }
 	  current_mq_cell = message_queue->first_message;
+	  ctop_int(CTXTc 4,0);
 	  check_glstack_overflow(3,pcreg, (512+2*current_mq_cell->size*sizeof(Cell)));
 	  pcreg =  (byte *)(current_mq_cell+1);
+          queue_audit_pause(message_queue,1);
 	  break;
 	}
 
@@ -1556,16 +1691,21 @@ case THREAD_RETRY_MESSAGE: {
 
 	  check_deleted(th, id, message_queue, MESG_RECV);
 	  if (current_mq_cell == message_queue->last_message) {
-	    if(  wait_on_queue( th, message_queue, MESG_RECV ) )
-		return success ;	    
+	    if(  wait_on_queue( th, message_queue, MESG_RECV ) ) {
+		ctop_int(CTXTc 4,1);
+		return success;
+	    }
 	    while (!message_queue->first_message) {
 	      //	      printf("no first message\n");
-	      if(  wait_on_queue( th, message_queue, MESG_RECV ) )
-		  return success ;	    
+	      if(  wait_on_queue( th, message_queue, MESG_RECV ) ) {
+		  ctop_int(CTXTc 4,1);
+		  return success;
+	      }
 	    }
 	    current_mq_cell = message_queue->first_message;
 	  }
 	  else current_mq_cell = current_mq_cell->next;
+	  ctop_int(CTXTc 4,0);
 
 	  check_glstack_overflow(3,pcreg, (512+2*current_mq_cell->size*sizeof(Cell)));
 	  pcreg = (byte *) (current_mq_cell+1); // offset for compiled code.
@@ -1602,15 +1742,17 @@ case THREAD_ACCEPT_MESSAGE: {
   if (current_mq_cell->next) 
     (current_mq_cell->next)->prev = (current_mq_cell->prev);
 
-  mem_dealloc(current_mq_cell,current_mq_cell->size,BUFF_SPACE);
+  mem_dealloc(current_mq_cell,current_mq_cell->size,THREAD_SPACE);
 
   message_queue->size--;
   if (message_queue->size+1 == message_queue->max_size) {
+    wake_queue(&message_queue->mq_has_free_cells);
     unlock_message_queue(message_queue,"thread_accept_message")
-    pthread_cond_broadcast(&message_queue->mq_has_free_cells);
+    queue_operation_end(th);
     }
   else   {
     unlock_message_queue(message_queue,"thread_accept_message")
+    queue_operation_end(th);
   }
   break;
  }
@@ -1640,13 +1782,14 @@ case THREAD_ACCEPT_MESSAGE: {
 
 	  struct timespec   ts;
 	  struct timeval    tp;
-	  int naptime_s, naptime_n, rc;
+	  Integer naptime_s, naptime_n;
+	  int rc;
 	  pthread_cond_t      cond  = PTHREAD_COND_INITIALIZER;
-	  pthread_mutex_t     mutex = PTHREAD_MUTEX_INITIALIZER;
-	  pthread_mutex_lock(&mutex);
 
 	  //	  checkResults("gettimeofday()\n", rc);
 	  naptime_n = iso_ptoc_int_arg(CTXTc 2,"thread_sleep/1",1);
+	  if (naptime_n < 0)
+	    xsb_domain_error(CTXTc "not_less_than_zero",ptoc_tag(CTXTc 2),"thread_sleep/1",1);
 
 	  naptime_s = naptime_n/1000;
 	  naptime_n = naptime_n%1000;
@@ -1657,14 +1800,24 @@ case THREAD_ACCEPT_MESSAGE: {
 	  ts.tv_sec += naptime_s;
 	  ts.tv_nsec = tp.tv_usec * 1000;
 	  ts.tv_nsec += naptime_n*1000000;
+	  /* pthread_cond_timedwait requires a normalized absolute deadline. */
+	  if (ts.tv_nsec >= 1000000000L) {
+	    ts.tv_sec++;
+	    ts.tv_nsec -= 1000000000L;
+	  }
 
-	  // to broadcase for signal/cancel
+	  /* Interrupt senders hold queue_wait_mutex while examining cond_var_ptr and
+	   * broadcasting. Waiting with the same mutex publishes the stack-owned
+	   * condition safely and prevents a wakeup between publication and wait
+	   * from being lost. Clear it before allowing a sender to run again. */
+	  pthread_mutex_lock(&queue_wait_mutex);
 	  th->cond_var_ptr = &cond;
 	  //	  cond_var = &cond;
 	  //	  rc = pthread_cond_timedwait(&cond,&mutex);
 	  //	  if (rc != ETIMEDOUT)
 
-	  rc = pthread_cond_timedwait(&cond,&mutex,&ts);
+	  rc = (XSB_ASYNINT_LOAD(th->_asynint_val) & THREADINT_MARK) ? 0 :
+	    pthread_cond_timedwait(&cond,&queue_wait_mutex,&ts);
 	  if (rc && rc != ETIMEDOUT)
 	    printf("Error in pthread_cond_timedwait in thread_sleep/1 %s\n",strerror(rc));
 	  /*
@@ -1674,9 +1827,9 @@ case THREAD_ACCEPT_MESSAGE: {
 	  usleep(iso_ptoc_int_arg(CTXTc 2,"usleep/1",1));
 #endif
 	  */
-	  pthread_mutex_destroy(&mutex);
-	  pthread_cond_destroy(&cond);
 	  th->cond_var_ptr = NULL;
+	  pthread_mutex_unlock(&queue_wait_mutex);
+	  pthread_cond_destroy(&cond);
 
 	  break;
 	}
@@ -1730,20 +1883,22 @@ case THREAD_ACCEPT_MESSAGE: {
 	    break;
 
 	case THREAD_ENABLE_CANCEL:
+	    pthread_mutex_lock(&queue_wait_mutex);
 	    th->enable_cancel = TRUE;
-	    if( th->to_be_cancelled )
-	    {
-	    	th->_asynint_val |= THREADINT_MARK;
-		th->to_be_cancelled = 0;
+	    if (th->to_be_cancelled) {
+	      th->to_be_cancelled = FALSE;
+	      mark_thread_interrupt_locked(th);
 	    }
+	    pthread_mutex_unlock(&queue_wait_mutex);
 	    rc = 0;
 	    break;
 
 	case THREAD_DISABLE_CANCEL:
+	    pthread_mutex_lock(&queue_wait_mutex);
 	    th->enable_cancel = FALSE;
+	    pthread_mutex_unlock(&queue_wait_mutex);
 	    rc = 0;
 	    break;
-
 	case THREAD_PEEK_MESSAGE: {	 
 	  int id = ptoc_int(CTXTc 2);
 	  XSB_MQ_Ptr message_queue;
@@ -1754,8 +1909,9 @@ case THREAD_ACCEPT_MESSAGE: {
 
 	  //	  printf("thread %d peek message %d\n",xsb_thread_entry,index);
 
-	  pthread_mutex_lock(&message_queue->mq_mutex);
+	  lock_message_queue(message_queue,"thread_peek_message");
 	  check_deleted(th, id, message_queue, MESG_PEEK);
+          queue_operation_begin(th);
 	  if (!message_queue->first_message) {
 	    islast = 1;
 	    ctop_int(CTXTc 4,islast);
@@ -1765,6 +1921,7 @@ case THREAD_ACCEPT_MESSAGE: {
 	    current_mq_cell = message_queue->first_message;
 	    ctop_int(CTXTc 4,islast);
 	    pcreg =  (byte *)(current_mq_cell+1);
+          queue_audit_pause(message_queue,1);
 	  }
 	  break;
 	}
@@ -1798,7 +1955,8 @@ case THREAD_ACCEPT_MESSAGE: {
           int index = THREAD_ENTRY(id);
 	  
 	  message_queue = &mq_table[index];
-	  pthread_mutex_unlock(&message_queue->mq_mutex);
+	  unlock_message_queue(message_queue,"thread_unlock_queue");
+          queue_operation_end(th);
 	  break;
 	}
 

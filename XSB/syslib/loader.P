@@ -47,6 +47,7 @@
 #include "thread_defs_xsb.h"
 #include "extensions_xsb.h"
 #include "builtin.h"
+#include "loader_defs.h"
 #include "syscall_xsb.h"
 #include "system_defs_xsb.h"
 
@@ -177,7 +178,7 @@ atomize_pars([Term|Terms],[Atom|Atoms]) :-
 
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
-:-	set_inthandler('_$load_undef'(_), MYSIG_UNDEF),		% MYSIG_UNDEF
+:-	set_inthandler('_$load_undef'(_), MYSIG_UNDEF),
 	set_current_module,
 	set_current_input,
 	set_current_output,
@@ -359,22 +360,34 @@ XSB's in-lined predicates, builtins, and functions.
  *  the goal which triggered the interrupt.
  */
 
-:- import conset/2,conget/2 from gensym.
 :- mode '_$load_undef'(?).
 '_$load_undef'(Term) :-
+	undefined_call_psc(Term, PSC),
+	% The first undefined calls load the system predicates used by catch/3
+	% and call_cleanup/2. Use the bootstrap path until cleanup is installed.
+	local_init_scope(LOADER_CALL_CLEANUP_INITIALIZED,_,CallCleanupInitialized),
+	((CallCleanupInitialized =:= 1
+	  -> catch(load_pred(PSC,Term),Ball,unlock_and_throw(Ball))
+	  ;  load_pred(PSC,Term))
+	 -> xsb_sys_mutex_unlock(MUTEX_LOAD_UNDEF)
+	 ;  xsb_sys_mutex_unlock(MUTEX_LOAD_UNDEF), fail),
+	% The resumed goal may produce more answers on backtracking.
+	resume_undefined_call(PSC,Term).
+
+unlock_and_throw(Ball) :-
+	xsb_sys_mutex_unlock(MUTEX_LOAD_UNDEF), throw(Ball).
+
+undefined_call_psc(Term, PSC) :-
 	term_type(Term, Type),
 	( Type =:= XSB_STRUCT -> term_psc(Term, PSC)
 	; Type =:= XSB_STRING -> psc_insert(Term, 0, PSC, 0)
-	),
-	conset('_$load_pred_action',0),
-	load_pred(PSC,Term),
-	conget('_$load_pred_action',Action),
-	xsb_sys_mutex_unlock( MUTEX_LOAD_UNDEF ),
-	(Action =:= 0 -> 
-	       call0(Term)
-	 ; Action =:= 1 -> 
-	     handle_undefined_pred(PSC,Term)
 	).
+
+resume_undefined_call(PSC,Term) :-
+	(loaded_predicate(PSC) -> call0(Term) ; handle_undefined_pred(PSC,Term,unlocked)).
+
+loaded_predicate(PSC) :-
+    psc_type(PSC,Type),(Type =:= T_PRED ; Type =:= T_FORN ; Type =:= T_DYNA).
 
 :- mode load_pred(+,?).
 load_pred(PSC,Term) :- \+ (\+ (load_pred0(PSC,Term))).
@@ -411,16 +424,13 @@ load_pred1(PSC,Term) :-
                 search_module(ModFile, _Dir, _Mod, _SExt, _Base, Obj),
                 record_file_consultloaded(Obj)
 	    ),
-	    (	psc_type(PSC, NType),
-		(   NType =:= T_PRED; NType =:= T_FORN; NType =:= T_DYNA ), 
+	    (	loaded_predicate(PSC),
 		!
 		;
-		conset('_$load_pred_action',1),
-	        handle_undefined_pred(PSC,Term)
+	        handle_undefined_pred(PSC,Term,locked)
 	    )
 	;	
-	 conset('_$load_pred_action',1),
-	 handle_undefined_pred(PSC,Term)
+	 handle_undefined_pred(PSC,Term,locked)
 	).
 
 %:- import undefined/0 from tables.
@@ -432,7 +442,7 @@ wcs_undefined(Term):- not_exists(wcs_undefined(Term)).
 
 :- import arg/3 from standard.
 :- import '_$multifile_comp'/2 from standard.
-handle_undefined_pred(PSC,Term) :-
+handle_undefined_pred(PSC,Term,LockState) :-
         psc_name(PSC,Name),psc_arity(PSC,Arity),
 	psc_env(PSC, Env), 
 	\+ '_$multifile_comp'(Term,_),
@@ -456,7 +466,12 @@ handle_undefined_pred(PSC,Term) :-
 	 	wcs_undefined(Term)
 	 ;	(Action == user_hook,unknown_predicate_hook(Goal),arg(1,Goal,Term)) -> 
 	 	call0(Goal)
-	 ;	xsb_sys_mutex_unlock( MUTEX_LOAD_UNDEF ),
+	 ;	% Before cleanup is initialized the dispatch handler has no catcher.
+		(LockState == locked,
+		 local_init_scope(LOADER_CALL_CLEANUP_INITIALIZED,_,CallCleanupInitialized),
+		 CallCleanupInitialized =:= 0
+		 -> xsb_sys_mutex_unlock(MUTEX_LOAD_UNDEF)
+		 ;  true),
 		xsb_backtrace(BT),
 		(Name == apply ->
 		     hilog_functor(HTerm,Name,Arity),numbervars(HTerm),
@@ -634,6 +649,25 @@ load_object_file(FileName_O,ModPars,IfConsult) :-
 %%      =0 if normal load (so do cd before call to main)
 %% Must be careful that when called with IfConsult=0, no imported predicates can be used.  (Bootstrapping)
 load_object_file(FileName_O,ModPars,IfCmd,IfConsult) :-
+    dir_from_filename(FileName_O,Dir),
+    stat_flag(NUM_THREADS,ThreadCount),
+    local_init_scope(LOADER_CALL_CLEANUP_INITIALIZED,_,CallCleanupInitialized),
+    ((CallCleanupInitialized =:= 1, (ThreadCount > 1 ; \+ system_mod(Dir)))
+     -> xsb_sys_mutex_lock(MUTEX_LOAD_UNDEF),
+        call_cleanup(
+          load_object_file_scoped(FileName_O,ModPars,IfCmd,IfConsult),
+          xsb_sys_mutex_unlock(MUTEX_LOAD_UNDEF))
+     ; load_object_file_body(FileName_O,ModPars,IfCmd,IfConsult)
+    ).
+
+local_init_scope(_Mode,_Value,_Token) :- '_$builtin'(LOADER_INIT_SCOPE).
+
+load_object_file_scoped(FileName_O,ModPars,IfCmd,IfConsult) :-
+    local_init_scope(LOADER_INIT_BEGIN,FileName_O,Token),
+    call_cleanup(load_object_file_body(FileName_O,ModPars,IfCmd,IfConsult),
+                 local_init_scope(LOADER_INIT_END,Token,_)).
+
+load_object_file_body(FileName_O,ModPars,IfCmd,IfConsult) :-
     %%local_fmt_write(STDMSG, "Loading: %S, %S, %d\n", arg(FileName_O,ModPars,IfConsult)),
     (IfConsult =\= 0 -> cputime(LoadStartTime) ; true),
     code_load(FileName_O, Init, IfConsult, ModPars), % use the C loader
@@ -645,17 +679,22 @@ load_object_file(FileName_O,ModPars,IfCmd,IfConsult) :-
 	    push_loaded_file(FullFile,Rand)
 	 ;  true
 	),
-	local_cwd(CurDir),
-	(IfCmd =:= 0 -> local_cd(Dir) ; true), % cmd never returns from ll_code_call so don't cd
+	% A process-wide chdir would redirect other workers' relative file accesses.
+	% Preserve the traditional initialization directory only with one engine.
+	stat_flag(NUM_THREADS,ThreadCount),
+	(ThreadCount > 1 -> true
+	 ; local_cwd(CurDir),
+	   (IfCmd =:= 0 -> local_cd(Dir) ; true)
+	),
 	(system_mod(Dir)	% cant use catch during system startup
 	 -> ll_code_call(Init, true, 2) % '_$main'
 	 ;  catch(
 		  ll_code_call(Init, true, 2), % '_$main'
 		  Ball,
-		  local_cd_throw(FileName_O,CurDir,Ball)
+		  local_cd_throw(FileName_O,CurDir,Init,Ball)
 		 )
 	),
-	local_cd(CurDir),
+	restore_load_directory(CurDir),
 	(IfConsult =\= 0
 	 -> pop_loaded_file(Rand)
 	 ;  true
@@ -674,8 +713,12 @@ local_cwd(Name) :- local_sys_syscall(SYS_cwd, Res, Name, _), Res =:= 0.
 
 local_cd(Dir) :- local_sys_syscall(SYS_chdir, Res, Dir, _), Res =:= 0.
 
-local_cd_throw(FileName_O,Dir,Ball) :-
-	local_cd(Dir),
+% Dir is the saved process working directory. It stays unbound when multiple engines are active.
+restore_load_directory(Dir) :- (var(Dir) -> true ; local_cd(Dir)).
+
+local_cd_throw(FileName_O,Dir,Init,Ball) :-
+	restore_load_directory(Dir),
+        unload_seg(Init),
 	concat_atom(FileName_O,UFile),
 	(concat_atom([OFileN,XSB_OBJ_EXTENSION_ATOM,'.',_],UFile)
 	 -> concat_atom([OFileN,XSB_OBJ_EXTENSION_ATOM],OFile),

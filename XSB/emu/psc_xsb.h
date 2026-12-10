@@ -198,6 +198,13 @@ pscs can point to jump (or load) to be "equivalent" to this psc. */
 
 extern Pair search_in_usermod(int, char *);
 DllExport extern Pair insert_module(int, char *);
+/* Module filename publication uses MUTEX_SYMBOL for writers and snapshots.
+   Callable predicate bytecode publication retains its existing loader rules. */
+extern byte *psc_ep_snapshot(Psc);
+extern void psc_set_module_ep(Psc, byte *);
+extern void psc_set_module_load_name(Psc, byte *);
+extern void psc_set_module_loaded(Psc, byte *);
+
   //extern Pair insert(char *, byte, Psc, int *);
 DllExport extern Pair insert(char *, int, Psc, int *);
 extern Pair insert_psc(char *, int, Psc, int *);

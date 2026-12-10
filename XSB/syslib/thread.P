@@ -304,6 +304,9 @@ thread_signal(Input,Message) :-
 :- import thread_send_message/2 from mutex_xsb.
 :- import xsb_flag/2 from curr_sym.
 
+thread_signal_1(Id,Message) :-
+    xsb_configuration(engine_mode,'multi-threading'), !,
+    send_thread_signal(Id,Message).
 thread_signal_1(Id,Message) :- 
 	xsb_flag(max_threads,Max),
 	NewId is Id + Max,

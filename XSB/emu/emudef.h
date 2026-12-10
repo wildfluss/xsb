@@ -25,6 +25,14 @@
 
 #include "debugs/debug_attv.h"
 
+#ifdef MULTI_THREAD
+#define XSB_ASYNINT_HANDLED(bit) XSB_ASYNINT_AND(asynint_val, ~(bit))
+#define XSB_ASYNINT_UNRECOGNIZED() ((void)0)
+#else
+#define XSB_ASYNINT_HANDLED(bit) XSB_ASYNINT_STORE(asynint_val, 0)
+#define XSB_ASYNINT_UNRECOGNIZED() XSB_ASYNINT_STORE(asynint_val, 0)
+#endif
+
 #define attv_pending_interrupts (isnonvar(cell((CPtr)glstack.low)))
 
 #ifndef MULTI_THREAD
@@ -356,42 +364,41 @@ unsigned long dec[8] = {_FULL_ULONG_BITS,_FULL_ULONG_BITS,_FULL_ULONG_BITS,_FULL
 /* TLS: refactored to support Thread Cancellation */
 
 #define call_sub(PSC) {							\
-  if ( !(asynint_val) & !attv_pending_interrupts ) {   	        \
-    lpcreg = (pb)get_ep(PSC);						\
+  if ( !XSB_ASYNINT_LOAD(asynint_val) & !attv_pending_interrupts ) {   	        \
+    lpcreg = (pb)initialized_predicate_ep(PSC);						\
   } else {								\
     if (attv_pending_interrupts) {					\
       synint_proc(CTXTc PSC, MYSIG_ATTV);		                \
       lpcreg = pcreg;							\
     }									\
     else {								\
-      if (asynint_val) {						\
-      if (asynint_val & KEYINT_MARK) {					\
+      if (XSB_ASYNINT_LOAD(asynint_val)) {						\
+      if (XSB_ASYNINT_LOAD(asynint_val) & KEYINT_MARK) {					\
         synint_proc(CTXTc PSC, MYSIG_KEYB);	                      	\
         lpcreg = pcreg;							\
-        asynint_val = asynint_val & ~KEYINT_MARK;			\
+        XSB_ASYNINT_AND(asynint_val, ~KEYINT_MARK);			\
         asynint_code = 0;						\
-      } else if (asynint_val & PROFINT_MARK) {				\
-        asynint_val &= ~PROFINT_MARK;					\
+      } else if (XSB_ASYNINT_LOAD(asynint_val) & PROFINT_MARK) {				\
+        XSB_ASYNINT_AND(asynint_val, ~PROFINT_MARK);					\
         log_prog_ctr(lpcreg);						\
-        lpcreg = (byte *)get_ep(PSC);					\
-      } else if (asynint_val & MSGINT_MARK) {                           \
-        pcreg = (byte *)get_ep(PSC);					\
-        intercept(CTXTc PSC);						\
+        lpcreg = (byte *)initialized_predicate_ep(PSC);					\
+      } else if (XSB_ASYNINT_LOAD(asynint_val) & MSGINT_MARK) {                           \
+        if (!intercept(CTXTc PSC)) pcreg = initialized_predicate_ep(PSC);						\
         lpcreg = pcreg;							\
-      } else if (asynint_val & THREADINT_MARK) {			\
+      } else if (XSB_ASYNINT_LOAD(asynint_val) & THREADINT_MARK) {			\
         synint_proc(CTXTc PSC, THREADSIG_CANCEL);			\
         lpcreg = pcreg;							\
-        asynint_val = 0;						\
+        XSB_ASYNINT_HANDLED(THREADINT_MARK);						\
         asynint_code = 0;						\
-      } else if (asynint_val & TIMER_MARK) {				\
+      } else if (XSB_ASYNINT_LOAD(asynint_val) & TIMER_MARK) {				\
 	/*	printf("Entered timer handle: call_sub\n");	*/	\
 	synint_proc(CTXTc PSC, TIMER_INTERRUPT);			\
         lpcreg = pcreg;							\
-        asynint_val = 0;						\
+        XSB_ASYNINT_HANDLED(TIMER_MARK);						\
         asynint_code = 0;						\
       } else {								\
-        lpcreg = (byte *)get_ep(PSC);					\
-        asynint_val = 0;		         			\
+        lpcreg = (byte *)initialized_predicate_ep(PSC);					\
+        XSB_ASYNINT_UNRECOGNIZED();		         			\
       }									\
     }									\
   }									\
@@ -399,33 +406,33 @@ unsigned long dec[8] = {_FULL_ULONG_BITS,_FULL_ULONG_BITS,_FULL_ULONG_BITS,_FULL
 }
 
 #define proceed_sub {							\
-  if ( !(asynint_val) & !attv_pending_interrupts ) {		\
+  if ( !XSB_ASYNINT_LOAD(asynint_val) & !attv_pending_interrupts ) {		\
      lpcreg = cpreg;							\
   } else {								\
-    if (asynint_val) {							\
-     if (asynint_val & KEYINT_MARK) {					\
+    if (XSB_ASYNINT_LOAD(asynint_val)) {							\
+     if (XSB_ASYNINT_LOAD(asynint_val) & KEYINT_MARK) {					\
         synint_proc(CTXTc true_psc, MYSIG_KEYB);			\
         lpcreg = pcreg;							\
-        asynint_val = asynint_val & ~KEYINT_MARK;			\
+        XSB_ASYNINT_AND(asynint_val, ~KEYINT_MARK);			\
         asynint_code = 0;						\
-     } else if (asynint_val & MSGINT_MARK) {				\
+     } else if (XSB_ASYNINT_LOAD(asynint_val) & MSGINT_MARK) {				\
        lpcreg = cpreg;  /* ignore MSGINT in proceed */			\
-     } else if (asynint_val & PROFINT_MARK) {				\
-       asynint_val &= ~PROFINT_MARK;					\
+     } else if (XSB_ASYNINT_LOAD(asynint_val) & PROFINT_MARK) {				\
+       XSB_ASYNINT_AND(asynint_val, ~PROFINT_MARK);					\
        log_prog_ctr(lpcreg);						\
        lpcreg = cpreg;							\
        asynint_code = 0;						\
-     } else if (asynint_val & THREADINT_MARK) {				\
+     } else if (XSB_ASYNINT_LOAD(asynint_val) & THREADINT_MARK) {				\
        /*printf("Entered thread cancel: proceed\n");*/			\
         synint_proc(CTXTc true_psc, THREADSIG_CANCEL);			\
         lpcreg = pcreg;							\
-        asynint_val = 0;						\
+        XSB_ASYNINT_HANDLED(THREADINT_MARK);						\
         asynint_code = 0;						\
-      } else if (asynint_val & TIMER_MARK) {				\
+      } else if (XSB_ASYNINT_LOAD(asynint_val) & TIMER_MARK) {				\
 	/*	printf("Entered timer handle: call_sub\n");	*/	\
 	synint_proc(CTXTc true_psc, TIMER_INTERRUPT);			\
         lpcreg = pcreg;							\
-        asynint_val = 0;						\
+        XSB_ASYNINT_HANDLED(TIMER_MARK);						\
         asynint_code = 0;						\
      } else {								\
         lpcreg = cpreg;							\

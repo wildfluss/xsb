@@ -1432,7 +1432,7 @@ LAB_DECIMAL:          *s++ = c;
                 } else {
 	            token->nextch = c;
 		    token->value = (char *)strbuff;
-		    if (flags[TOKENIZE_VARIABLES_AS_ATOMS]) token->type = TK_ATOM;
+		    if (pflags[TOKENIZE_VARIABLES_AS_ATOMS]) token->type = TK_ATOM;
                     else token->type = TK_VAR;
                     return token;
                 }
@@ -1611,7 +1611,7 @@ case deleted ****/
 		*s = 0;
 		token->nextch = lastc;
 		token->value = (char *)strbuff;
-		if (flags[TOKENIZE_DQ_AS_ATOM]) token->type = TK_ATOM;
+		if (pflags[TOKENIZE_DQ_AS_ATOM]) token->type = TK_ATOM;
 		else token->type = TK_LIST;
                 return token;
 
@@ -1625,7 +1625,7 @@ case deleted ****/
 	case EOFCH:
 	  tok_printf(("In EOFCH %c",c));
 	        if (!instr) {
-		  if (ferror(card) && !(asynint_val & KEYINT_MARK)) 
+		  if (ferror(card) && !(XSB_ASYNINT_LOAD(asynint_val) & KEYINT_MARK))
 		    xsb_warn(CTXTc "[TOKENIZER] I/O error: %s on line %" Intfmt " at position %" Intfmt " in file %s",
 			     strerror(errno),
 			     curr_line_number(card),

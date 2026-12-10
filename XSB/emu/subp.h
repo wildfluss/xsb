@@ -25,7 +25,7 @@
 
 #include "context.h" 
 
-extern void intercept(CTXTdeclc Psc);
+extern int intercept(CTXTdeclc Psc);
 extern void init_interrupt(void);
 extern void print_qatom(FILE *, int, char *);
 extern void print_aqatom(FILE *, int, char *);

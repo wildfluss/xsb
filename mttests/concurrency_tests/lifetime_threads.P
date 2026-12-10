@@ -1,0 +1,39 @@
+:- compiler_options([xpp_on]).
+#include "thread_defs_xsb.h"
+
+/* Cleanup is registered immediately, including readiness and partial creation.
+   Every normal parked-worker join checks success; cleanup is only a fallback. */
+parked_scope(0,_,Goal) :- !, call(Goal).
+parked_scope(N,Q,Goal) :-
+    with_worker(lifetime_threads:parked(Q),Id,
+        lifetime_threads:parked_body(N,Q,Goal,Id)).
+parked_body(N,Q,Goal,Id) :- thread_get_message(Q,parked_ready), M is N-1,
+    parked_scope(M,Q,Goal), thread_send_message(Id,finish),
+    thread_join(Id,Status), must(Status==true).
+parked(Q) :- thread_send_message(Q,parked_ready), thread_get_message(finish).
+target(Q) :- thread_send_message(Q,target_ready), thread_get_message(Command),
+    ( Command==exit -> thread_send_message(Q,target_exiting), thread_exit(lifetime_exit)
+    ; must(Command==finish), thread_send_message(Q,target_finished) ).
+signal_seen(Q) :- thread_send_message(Q,signal_seen).
+
+stale(Id) :-
+    catch((thread_property(Id,status(_)),throw(stale_property_accepted(Id))),
+        error(existence_error(thread,_),_),true),
+    catch((thread_request(XSB_THREAD_INTERRUPT,Id,_,_,_,_,_,_,_),
+        throw(stale_interrupt_accepted(Id))),
+        error(permission_error(thread_interrupt,invalid_thread,_),_),true),
+    catch((thread_signal(Id,true),throw(stale_signal_accepted(Id))),
+        error(existence_error(_,_),_),true),
+    catch((thread_cancel(Id),throw(stale_cancel_accepted(Id))),
+        error(existence_error(_,_),_),true).
+wait_gone(Id,N) :-
+    ( catch(thread_property(Id,detached(_)),error(existence_error(thread,_),_),fail) ->
+        must(N>0), M is N-1, thread_yield, wait_gone(Id,M)
+    ; true ).
+
+cleanup_target(Id) :-
+    ( catch(thread_property(Id,detached(Detached)),error(existence_error(thread,_),_),fail) ->
+        diag(cleanup_target,cancel(Id),Id,catch(thread_cancel(Id),_,true)),
+        ( Detached==true -> diag(cleanup_target,wait_gone(Id),Id,wait_gone(Id,100000))
+        ; diag(cleanup_target,cleanup_workers(Id),Id,cleanup_workers([Id])) )
+    ; true ).

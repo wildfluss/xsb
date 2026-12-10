@@ -52,7 +52,10 @@
 #define SIMPLIFICATION_DONE	 16  /* set when simplification done during completion.*/
 #define ANSWER_COMPLETION      17   /* amp: Incremental Answer Completion switch */   
 
-/* Flags 15-24 are open to use for thread-private flags*/
+#define TOKENIZE_DQ_AS_ATOM        18  /* Read double-quoted strings as atoms. */
+#define TOKENIZE_VARIABLES_AS_ATOMS 19 /* Read variable names as atoms. */
+
+/* Flags 20-24 are open to use for thread-private flags. */
 
 /*
  *  Flags 25-41 are reserved for Interrupt Handler PSCs.
@@ -168,8 +171,6 @@ interrupt flag
 #define MAX_MEMORY_ACTION               111
 #define ALTERNATE_SEMANTICS             112
 #define FLOAT_DISPLAY_FORMAT            113
-#define TOKENIZE_DQ_AS_ATOM		114 /* 0-usual "-strings go to lists; 1- "-qouted go to atoms (in tokenizer) */
-#define TOKENIZE_VARIABLES_AS_ATOMS	115 /* 0-usual 1-read variables as atoms with same name */
 #define LOAD_DYNC_ERROR_LIMIT           116 /* non-negative integer */
 #define MAX_FLAGS		 120
 

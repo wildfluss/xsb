@@ -470,7 +470,7 @@ Psc synint_proc(CTXTdeclc Psc psc, int intcode)
   } else {				/* call Prolog handler */
     switch (intcode) {
     case MYSIG_UNDEF:		/*  0 */
-      SYS_MUTEX_LOCK( MUTEX_LOAD_UNDEF ) ;
+      loader_lock(CTXT);
     case MYSIG_KEYB:		/*  1 */
     case MYSIG_SPY:		/*  3 */
     case MYSIG_TRACE:		/*  4 */
@@ -517,10 +517,10 @@ void keyint_proc(int sig)
 #ifndef LINUX
   init_interrupt();  /* reset interrupt, if using signal */
 #endif
-  if (asynint_val & KEYINT_MARK) {
+  if (XSB_ASYNINT_LOAD(asynint_val) & KEYINT_MARK) {
     xsb_abort("unhandled keyboard interrupt");
   } else {
-    asynint_val |= KEYINT_MARK;
+    XSB_ASYNINT_OR(asynint_val, KEYINT_MARK);
     asynint_code = 0;
   }
 }
@@ -536,7 +536,7 @@ void cancel_proc(int sig)
 #ifndef LINUX
   init_interrupt();  /* reset interrupt, if using signal */
 #endif
-  //    asynint_val |= THREADINT_MARK;
+  //    XSB_ASYNINT_OR(asynint_val, THREADINT_MARK);
     asynint_code = 0;
 }
 
@@ -577,23 +577,30 @@ void init_interrupt(void)
 /*
  * Maintains max stack usage when "-s" option is given at startup.
  */
-void intercept(CTXTdeclc Psc psc) {
+/* Return true if the interrupt handler took over the call. It must see the
+   original arguments before undefined-predicate dispatch builds its own goal. */
+int intercept(CTXTdeclc Psc psc) {
+  int redirected = FALSE;
 
-  if (pflags[CLAUSE_INT])
+  if (pflags[CLAUSE_INT]) {
     synint_proc(CTXTc psc, MYSIG_CLAUSE);
+    redirected = TRUE;
+  }
   else if (flags[DEBUG_ON] && !flags[HIDE_STATE]) {
     if (get_spy(psc)) { /* spy'ed pred, interrupted */
       synint_proc(CTXTc psc, MYSIG_SPY);
+      redirected = TRUE;
       flags[HIDE_STATE]++; /* hide interrupt handler */
     }
     else if (flags[TRACE]) {
       synint_proc(CTXTc psc, MYSIG_TRACE);
+      redirected = TRUE;
       flags[HIDE_STATE]++; /* hide interrupt handler */
     }
   }
   if (flags[HITRACE])
     debug_call(CTXTc psc);
-
+  return redirected;
 }
 
 /*======================================================================*/
@@ -891,10 +898,11 @@ void remove_incomplete_tables_reset_freezes(CTXTdeclc int memory_flag)
    configured with DEBUG */ 
 void xsb_segfault_catcher(int err)
 {
-  char *tmp_message = xsb_segfault_message;
 #ifdef MULTI_THREAD
-  xsb_exit( tmp_message);
+  th_context *th = find_context(xsb_thread_self());
+  xsb_exit(th ? xsb_segfault_message : xsb_default_segfault_msg);
 #else
+  char *tmp_message = xsb_segfault_message;
   xsb_segfault_message = xsb_default_segfault_msg; /* restore default */
   printf("segfault!!\n");
   xsb_basic_abort(tmp_message);
@@ -905,6 +913,7 @@ void xsb_segfault_quitter(int err)
 {
 #ifdef MULTI_THREAD
   th_context *th = find_context(xsb_thread_self());
+  if (!th) xsb_exit(xsb_default_segfault_msg);
 #endif
   print_xsb_backtrace(CTXT);
   xsb_exit( xsb_segfault_message);
@@ -959,7 +968,7 @@ void setProfileBit(void *place_holder) {
 	prof_gc_count++;
       } else {
 	prof_int_count++;
-	asynint_val |= PROFINT_MARK;
+	XSB_ASYNINT_OR(asynint_val, PROFINT_MARK);
       }
     }
 #ifdef WIN_NT
@@ -1023,7 +1032,7 @@ executeSleeperThread(void * interval) {
 #else
   usleep(1000*i);  // want milliseconds
 #endif
-  asynint_val |= TIMER_MARK;
+  XSB_ASYNINT_OR(asynint_val, TIMER_MARK);
   if (executing_sleeper_thread) {
 #ifdef WIN_NT
     CloseHandle(executing_sleeper_thread);
@@ -1055,7 +1064,7 @@ xsbBool cancelSleeperThread(void) {
     executing_sleeper_thread = (pthread_t) NULL;
   }
 #endif
-  asynint_val = asynint_val & ~TIMER_MARK;	
+  XSB_ASYNINT_AND(asynint_val, ~TIMER_MARK);
   return TRUE;
 }
 

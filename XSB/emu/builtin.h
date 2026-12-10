@@ -295,6 +295,7 @@
 #define COPY_TERM_3             240
 #define UNNUMBERVARS		241
 #define LOG_ITH0                242
+#define LOADER_INIT_SCOPE       243
 
 #define EXP_HEAP                246
 #define MARK_HEAP               247

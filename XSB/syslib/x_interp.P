@@ -444,8 +444,7 @@ readl_brklp1(_) :-
 
 execute_messages_on_signal_queue:- 
 	repeat,
-	(thread_peek_signal(Message) -> 
-	    thread_get_signal(Message),
+	(thread_take_signal(Message) ->
 	    call(Message),
 	    fail
 	 ;  true),!.

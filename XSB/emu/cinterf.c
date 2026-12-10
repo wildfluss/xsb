@@ -56,6 +56,16 @@
 #include "thread_xsb.h"
 #include "cell_xsb_i.h"
 #include "inst_xsb.h"
+#include "sig_xsb.h"
+
+DllExport int call_conv xsb_interrupt_pending(CTXTdecl) {
+#ifdef MULTI_THREAD
+  return (XSB_ASYNINT_LOAD(asynint_val) & (KEYINT_MARK | TIMER_MARK | THREADINT_MARK)) != 0;
+#else
+  const volatile int *pending = &asynint_val;
+  return (*pending & (KEYINT_MARK | TIMER_MARK | THREADINT_MARK)) != 0;
+#endif
+}
 
 #ifdef WIN_NT
 #ifndef fileno
@@ -1451,6 +1461,8 @@ DllExport int call_conv xsb_init(int argc, char *argv[])
 #ifdef MULTI_THREAD
   th_context *th;
 
+  init_system_mutexes();
+
   if (main_thread_gl == NULL) {
     main_thread_gl = malloc( sizeof( th_context ) ) ;  /* don't use mem_alloc */
   }
@@ -1509,6 +1521,9 @@ DllExport int call_conv xsb_init_string(char *cmdline_param) {
   int i = 0, argc = 0;
   char **argv, delim;
   char cmdline[2*MAXPATHLEN+1];
+#ifdef MULTI_THREAD
+  init_system_mutexes();
+#endif
 
   //  updateWarningStart();
   if (!xsb_initted_gl) {

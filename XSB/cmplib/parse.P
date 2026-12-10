@@ -56,10 +56,17 @@
 :- dynamic
 	preprocessor_registry/2, %% PreprocName, PreprocCmdBuildingCall
 	preprocessor_queue/2.    %% PreprocName, PreprocOptions
+:- dynamic gpp_unregistered/0.
+/* Completion belongs to the engine whose preprocessor queue was consumed. */
+:- dynamic preprocessing_done/0.
 
 %-----------------------------------------------------------------------
 
-?- register_xsb_preprocessor(gpp,make_gpp_command(_,_,_,_)).
+/* The built-in default is available in fresh workers without copying
+   private custom registrations or undoing explicit unregistration. */
+registered_preprocessor(Name,Call) :- preprocessor_registry(Name,Call).
+registered_preprocessor(gpp,make_gpp_command(_,gpp,_,_)) :-
+    \+ preprocessor_registry(gpp,_), \+ gpp_unregistered.
 
 /* TES: not supporting include when compiling from userin */
 :- mode parse(+,+,+,?).
@@ -435,31 +442,35 @@ register_xsb_preprocessor(Name,CallTemplate) :-
 	error(('Registering preprocessor ', Name, ': the associated call template must have the form "somepred(_,_,_,_)", but "', CallTemplate, '" was given')),
 	!.
 register_xsb_preprocessor(Name,CallTemplate) :-
-	\+ preprocessor_registry(Name,_),
+	\+ registered_preprocessor(Name,_),
 	!,
 	%% bind the template's preprocessor to the preprocessor
 	%% under which the template is registered
 	get_xpp_call_preprocessor(CallTemplate,Name),
-	asserta(preprocessor_registry(Name,CallTemplate)).
+	asserta(preprocessor_registry(Name,CallTemplate)),
+	(Name == gpp -> retractall(gpp_unregistered) ; true).
 register_xsb_preprocessor(_,_).
 
 %% Unregister a preprocessor
 :- mode unregister_xsb_preprocessor(+).
 unregister_xsb_preprocessor(Name) :-
 	nonvar(Name),
-	retractall(preprocessor_registry(Name,_)).
+	retractall(preprocessor_registry(Name,_)),
+	(Name == gpp ->
+            (gpp_unregistered -> true ; asserta(gpp_unregistered))
+        ; true).
 
 %% fetch the XPP call from preprocessor_registry and bind
 %% the first argument to the options for that preprocessor
 setup_make_xpp_command_call(File,XPP_name,XPP_Options,Make_XPP_Cmd_Call) :-
-	preprocessor_registry(XPP_name,Make_XPP_Cmd_Call),
+	registered_preprocessor(XPP_name,Make_XPP_Cmd_Call),
 	get_xpp_call_file(Make_XPP_Cmd_Call,File),
 	%% XPP_name is already set by register_xsb_preprocessor/2
 	%%get_xpp_call_preprocessor(Make_XPP_Cmd_Call,XPP_name),
 	get_xpp_call_options(Make_XPP_Cmd_Call,XPP_Options).
 
 preprocessor_name(XPP_Call,Name) :-
-	preprocessor_registry(Name,XPP_Call),
+	registered_preprocessor(Name,XPP_Call),
 	!.
 preprocessor_name(XPP_Call,_) :-
 	error(('Something wrong: no preprocessors registered with ',XPP_Call)).
@@ -493,7 +504,7 @@ enqueue_preprocessor(Preprocessor) :-
 :- mode dequeue_preprocessor(?,?).
 dequeue_preprocessor(Name,Options) :-
 	preprocessor_queue(Name,Options),
-	(preprocessor_registry(Name,_) -> true
+	(registered_preprocessor(Name,_) -> true
 	; error(('Unregistered preprocessor in xpp_on(...)/xpp_dump(...): ',
 		 Name, '(', Options, ')'))
 	),
@@ -511,9 +522,10 @@ set_xpp_off :- conset(xpp_on,0), conset(xpp_dump,0).
 xppdump_is_on :- conget(xpp_dump,1).
 set_xppdump_on :- conset(xpp_dump,1).
 
-set_preprocessing_done   :- conset(xpp_preprocessing_done,1).
-unset_preprocessing_done :- conset(xpp_preprocessing_done,0).
-preprocessing_is_done    :- conget(xpp_preprocessing_done,1).
+set_preprocessing_done :-
+    (preprocessing_done -> true ; asserta(preprocessing_done)).
+unset_preprocessing_done :- retractall(preprocessing_done).
+preprocessing_is_done :- preprocessing_done.
 
 /*=========================================================================*/
 /* parse_clauses(+ModName, #module(#SymTab,#DcList,#ClList,#QrList,#Pars)) */
@@ -930,10 +942,14 @@ parse_directive(compiler_options(Options),_QrList,_SymTab,_ModName,_ModStruct) :
 parse_directive(comment(_,_),_QrList,_SymTab,_ModName,_ModStruct) :- !.
 parse_directive(annotation(_),_QrList,_SymTab,_ModName,_ModStruct) :- !.
 parse_directive(meta_predicate(_),_QrList,_SymTab,_ModName,_ModStruct) :- !.
-parse_directive(thread_shared(PredCList),_QrList,SymTab,_ModName,_ModStruct) :- !,
-	parse_comma_list(PredCList,SymTab,[(thread_shared)],(thread_shared)).
-parse_directive(thread_private(PredCList),_QrList,SymTab,_ModName,_ModStruct) :- !,
-	parse_comma_list(PredCList,SymTab,[(thread_private)],(thread_private)).
+parse_directive(thread_shared(PredCList),_QrList,SymTab,ModName,_ModStruct) :- !,
+	parse_comma_list(PredCList,SymTab,[(thread_shared)],(thread_shared)),
+	transform_slash_to_skel(PredCList,ModName,SymTab,Implementations),
+	parse_comma_list(Implementations,SymTab,[(thread_shared)],(thread_shared)).
+parse_directive(thread_private(PredCList),_QrList,SymTab,ModName,_ModStruct) :- !,
+	parse_comma_list(PredCList,SymTab,[(thread_private)],(thread_private)),
+	transform_slash_to_skel(PredCList,ModName,SymTab,Implementations),
+	parse_comma_list(Implementations,SymTab,[(thread_private)],(thread_private)).
 parse_directive(table(as(PredCList,Options)),QrList,SymTab,_ModName,_ModStruct) :-
     	nonvar(PredCList), !,
 	parse_comma_list_table(PredCList,SymTab,Options),
@@ -1007,7 +1023,9 @@ parse_multifile(Skel,QrList,SymTab,ModName) :-
 	),
 	get_p_mod(Pred,ModName,LinkPred),
 	functor(LinkSkel,LinkPred,Arity),
-	sym_insert(LinkPred,Arity,SymPar,SymTab,_LinkSym),
+	sym_insert(LinkPred,Arity,SymPar,SymTab,LinkSym),
+	(sym_prop((thread_shared),Sym) -> sym_propin((thread_shared),LinkSym) ; true),
+	(sym_prop((thread_private),Sym) -> sym_propin((thread_private),LinkSym) ; true),
 	parse_query(multifile([Pred/Arity,ModName,LinkSkel]),QrList,SymTab).
 
 %-----------

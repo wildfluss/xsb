@@ -149,7 +149,9 @@ void log_rec(CTXTdeclc Psc psc, char *ctype) {
 }
 #endif
 
+#ifndef MULTI_THREAD
 int wam_initialized = FALSE ;
+#endif
 
 /*----------------------------------------------------------------------*/
 
@@ -224,8 +226,8 @@ void check_stack_invariants(CTXTdecl);
 #endif
 
 #define handle_xsb_profile_interrupt 				\
-    if (asynint_val && (asynint_val & PROFINT_MARK)) {		\
-      asynint_val &= ~PROFINT_MARK;				\
+    if (XSB_ASYNINT_LOAD(asynint_val) && (XSB_ASYNINT_LOAD(asynint_val) & PROFINT_MARK)) {		\
+      XSB_ASYNINT_AND(asynint_val, ~PROFINT_MARK);				\
       log_prog_ctr(lpcreg);					\
     }								\
 
@@ -266,7 +268,6 @@ void check_stack_invariants(CTXTdecl);
 
 #ifdef JUMPTABLE_EMULOOP
 
-static void *instr_addr_table[256];
 //int print_instr = 0;
 //if (print_instr) {print_inst(stddbg, lpcreg); printf(" ere %p\n",ereg); } 
 
@@ -380,7 +381,7 @@ extern Cell builtin_table[BUILTIN_TBL_SZ][2];
 extern Pair build_call(CTXTdeclc Psc);
 
 extern int is_proper_list(Cell term);
-extern int is_most_general_term(Cell term);
+extern int is_most_general_term(CTXTdeclc Cell term);
 extern int is_number_atom(Cell term);
 extern int ground(CTXTdeclc Cell term);
 extern int is_ground_subgoal(VariantSF);
@@ -471,7 +472,9 @@ static inline xsbBool occurs_in_list_or_struc(Cell Var, Cell Term) {
 jmp_buf xsb_abort_fallback_environment;
 #endif
 
+#ifndef MULTI_THREAD
 char *xsb_segfault_message;
+#endif
 int xsb_eval(CTXTdeclc Cell exp, FltInt *value);
 
 #define SET_NUMCMP(res,op1,op2) \
@@ -634,6 +637,9 @@ int emuloop(CTXTdeclc byte *startaddr)
 
 #ifdef JUMPTABLE_EMULOOP
 
+  /* Each emulator invocation initializes its own dispatch table. Workers
+     must not rewrite a shared table while other emulators dispatch through it. */
+  void *instr_addr_table[256];
 #define XSB_INST(INum,Instr,Label,d1,d2,d3,d4) \
         instr_addr_table[INum] = && Label
 #include "xsb_inst_list.h"
@@ -1509,15 +1515,15 @@ contcase:     /* the main loop */
   XSB_End_Instr()
 
   XSB_Start_Instr(jumptbreg,_jumptbreg) /* PPR-L */	/* ??? */
-    Def1op
-    Op1(get_xxr);
-    bld_oint((CPtr)op1, ((pb)tcpstack.high - (pb)breg));
-    lpcreg = *(byte **)(lpcreg+sizeof(Cell));
 #ifdef MULTI_THREAD
     if (i_have_dyn_mutex) xsb_abort("DYNAMIC MUTEX ERROR\n");
     SYS_MUTEX_LOCK(MUTEX_DYNAMIC);
     i_have_dyn_mutex = 1;
 #endif
+    Def1op
+    Op1(get_xxr);
+    bld_oint((CPtr)op1, ((pb)tcpstack.high - (pb)breg));
+    lpcreg = *(byte **)(lpcreg+sizeof(Cell));
   XSB_End_Instr()
 
   XSB_Start_Instr(test_heap,_test_heap) /* PPA-N */
@@ -2496,21 +2502,7 @@ argument positions.
     
     Op1(get_xxxs);
     psc = (Psc)op1; /* before getting lock, since may be changed by other loader in MT */
-#ifdef MULTI_THREAD
-    SYS_MUTEX_LOCK(MUTEX_LOAD_UNDEF);
-    if (*lpcreg == load_pred) { /* not loaded, so call interrupt routine to load it */
-#endif
-
-    bld_cs(reg+1, build_call(CTXTc psc));   /* put call-term in r1 */
-    /* get psc of undef handler */
-    psc = (Psc)pflags[MYSIG_UNDEF+INT_HANDLERS_FLAGS_START];
-    bld_int(reg+2, MYSIG_UNDEF);      /* undef-pred code */
-#ifdef MULTI_THREAD
-   } else { /* someone else loaded it, just release lock and go to it */
-      SYS_MUTEX_UNLOCK(MUTEX_LOAD_UNDEF);
-   }
-#endif
-    lpcreg = get_ep(psc);             /* ep of undef handler */
+    lpcreg = loader_dispatch_undefined_predicate(CTXTc psc);
   XSB_End_Instr()
 
 
@@ -2802,13 +2794,15 @@ argument positions.
       pthread_cond_wait_err = xsb_cond_signal(&xsb_done_cond, "emuloop", __FILE__, __LINE__);
       while ((XSB_IN_C == xsb_ready) && (!pthread_cond_wait_err))
       	pthread_cond_wait_err = xsb_cond_wait(&xsb_started_cond, &xsb_synch_mut, "emuloop", __FILE__, __LINE__);
-    } else  
+    } else
 #endif
+    {
 #ifdef DARWIN
       darwinDelayregHack = delayreg;
 #endif
-    //    printf("emuloop dr %p ttdr %p\n",delayreg,darwinDelayregHack);
-    return(0);	/* not "goto contcase"! */
+      //    printf("emuloop dr %p ttdr %p\n",delayreg,darwinDelayregHack);
+      return(0);	/* not "goto contcase"! */
+    }
   XSB_End_Instr()
 
   XSB_Start_Instr(builtin,_builtin)
@@ -2878,7 +2872,7 @@ argument positions.
       jump_cond_fail(is_proper_list(op2));
       break;
     case IS_MOST_GENERAL_TERM_TEST:
-      jump_cond_fail(is_most_general_term(op2));
+      jump_cond_fail(is_most_general_term(CTXTc op2));
       break;
     case IS_ATTV_TEST:
       jump_cond_fail(isattv(op2));
@@ -2964,13 +2958,13 @@ argument positions.
     XSB_Deref(op2);
     if (isointeger(op1)) {
       if (isointeger(op2)) {
-        Integer temp = oint_val(op2) << oint_val(op1);
+        Integer temp = xsb_shift_left(oint_val(op2), oint_val(op1));
         bld_oint(op3, temp); 
       }
       else {
 	FltInt fiop2;
 	if (xsb_eval(CTXTc op2,&fiop2) && isfiint(fiop2)) {
-	  Integer temp = fiint_val(fiop2) << oint_val(op1);
+	  Integer temp = xsb_shift_left(fiint_val(fiop2), oint_val(op1));
 	  bld_oint(op3,temp);
 	} else {arithmetic_abort(CTXTc op2, "'<<'", op1);}
       }
@@ -2979,7 +2973,7 @@ argument positions.
       FltInt fiop1,fiop2;
       if (xsb_eval(CTXTc op1,&fiop1) && isfiint(fiop1)
 	  && xsb_eval(CTXTc op2,&fiop2) && isfiint(fiop2)) {
-	Integer temp = fiint_val(fiop2) << fiint_val(fiop1);
+	Integer temp = xsb_shift_left(fiint_val(fiop2), fiint_val(fiop1));
 	bld_oint(op3,temp);
       } else {arithmetic_abort(CTXTc op2, "'<<'", op1);}
     }
@@ -3101,7 +3095,7 @@ argument positions.
   default: {
     char message[80];
     sprintf(message, "Illegal opcode hex %x (& %p)", *lpcreg,lpcreg); 
-    xsb_exit(CTXTc message);
+    xsb_exit("%s",message);
   }
 } /* end of switch */
 #else
@@ -3145,6 +3139,10 @@ extern pthread_mutexattr_t attr_rec_gl ;
 #endif
 
  if (flag == XSB_INIT || flag == XSB_C_INIT) {  /* initialize xsb */
+#ifdef MULTI_THREAD
+   /* Path expansion allocates before init_para initializes thread tables. */
+   init_system_mutexes();
+#endif
    if (flag == XSB_C_INIT)
      xsb_mode = C_CALLING_XSB;
    else {

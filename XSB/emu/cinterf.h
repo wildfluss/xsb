@@ -341,6 +341,10 @@ DllExport extern char * call_conv xsb_get_init_error_message();
 DllExport extern char * call_conv xsb_get_init_error_type();
 DllExport extern char * call_conv xsb_get_error_message(CTXTdecl);
 DllExport extern char * call_conv xsb_get_error_type(CTXTdecl);
+/* Foreign code may poll this on its owning XSB thread, then return so the
+ * emulator can handle a pending keyboard, timer, or thread interrupt.
+ * This function neither clears the request nor calls Prolog. */
+DllExport extern int call_conv xsb_interrupt_pending(CTXTdecl);
 #ifdef MULTI_THREAD
 DllExport extern th_context * call_conv xsb_get_main_thread();
 DllExport extern int call_conv xsb_get_thread_entry(int);

@@ -30,7 +30,7 @@
 	thread_send_message/1, thread_send_message/2,
 	thread_peek_message/1, thread_peek_message/2,
 	print_message_queue/1.
-:- export thread_peek_signal/1, thread_get_signal/1.
+:- export send_thread_signal/2, thread_take_signal/1, thread_peek_signal/1, thread_get_signal/1.
 
 :- import xsb_flag/2 from curr_sym.
 :- import code_to_buff/2 from assert.
@@ -40,5 +40,7 @@
 	from error_handler.
    :- import get_alias/3, add_aliases/4, add_alias/4, remove_alias/3 from file_io.
 :- import thread_request/9 from machine.
-:- import catch/3, repeat/0, throw/1, (\=)/2 from standard.
+:- import catch/3, repeat/0, throw/1, (;)/2, (',')/2, (\=)/2 from standard.
 %:- import thread_self/1 from thread.
+
+:- import xsb_configuration/2 from xsb_configuration.

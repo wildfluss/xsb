@@ -1,0 +1,58 @@
+:- compiler_options([xpp_on]).
+#include "thread_defs_xsb.h"
+
+/* Pause cancellation between enqueue and publication. Keep the observer and
+   canceller joinable so the replacement has to reuse the detached slot. */
+test :-
+    message_queue_create(Q),
+    call_cleanup(test_body(Q),safe_destroy_queue(Q)),
+    writeln(signal_race_threads_ok).
+
+test_body(Q) :-
+    thread_create(lifetime_threads:target(Q),T,[alias(sig_race),detached(true)]),
+    call_cleanup(target_scope(Q,T),cleanup_target(T)).
+
+target_scope(Q,T) :-
+    thread_get_message(Q,target_ready),
+    with_worker(signal_race_threads:canceller(Q,T),W,
+        signal_race_threads:with_canceller(Q,T,W)).
+with_canceller(Q,T,W) :-
+    with_worker(signal_race_threads:observer(Q,T),O,
+        signal_race_threads:with_observer(Q,T,W,O)).
+with_observer(Q,T,W,O) :-
+    xsb_flag(max_threads,Max), N is Max-4, SigQ is T+Max,
+    parked_scope(N,Q,signal_race_threads:exercise(Q,T,W,O,SigQ)).
+exercise(Q,T,W,O,SigQ) :-
+    gate(1,SigQ,2),
+    call_cleanup(start_senders(W,O),gate(0,0,0)),
+    thread_get_message(Q,cancelled_done),
+    thread_get_message(Q,observed),
+    wait_gone(T,100000), stale(T),
+    must(\+ thread_property(sig_race,alias(sig_race))),
+    thread_create(lifetime_threads:target(Q),New,[alias(sig_race)]),
+    call_cleanup(check_replacement(Q,T,New),cleanup_target(New)),
+    thread_join(W,WS), must(WS==true),
+    thread_join(O,OS), must(OS==true).
+start_senders(W,O) :-
+    thread_send_message(W,start),
+    gate(2,0,0),
+    thread_send_message(O,start).
+check_replacement(Q,T,New) :-
+    must(T=\=New), must(T mod 1048576 =:= New mod 1048576),
+    thread_get_message(Q,target_ready),
+    stale(T), must(thread_property(New,status(running))),
+    thread_signal(sig_race,lifetime_threads:signal_seen(Q)),
+    thread_get_message(Q,signal_seen),
+    thread_send_message(New,finish),
+    thread_get_message(Q,target_finished),
+    thread_join(New,Status), must(Status==true),
+    stale(New), must(\+ thread_property(sig_race,alias(sig_race))).
+
+canceller(Q,T) :- thread_get_message(start), thread_cancel(T),
+    thread_send_message(Q,cancelled_done).
+observer(Q,T) :- thread_get_message(start),
+    catch(thread_signal(T,true),error(existence_error(thread,T),_),true),
+    thread_send_message(Q,observed).
+
+gate(Action,Q,Phase) :-
+    thread_request(XSB_QUEUE_AUDIT_REQUEST,Action,Q,Phase,_,_,_,_,_).

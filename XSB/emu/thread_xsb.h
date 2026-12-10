@@ -93,9 +93,12 @@ extern MutexFrame sys_mut[MAX_SYS_MUTEXES];
 
 extern void print_mutex_use(void);
 extern void release_held_mutexes(CTXTdecl);
+extern int loader_lock(CTXTdecl);
+extern int loader_unlock(CTXTdecl);
 
 extern pthread_mutexattr_t attr_rec_gl ;
 extern pthread_mutex_t completing_mut;
+extern pthread_mutex_t queue_wait_mutex;
 extern pthread_cond_t completing_cond;
 
 extern pthread_attr_t detached_attr_gl;
@@ -144,6 +147,8 @@ extern int call_conv xsb_ccall_thread_create(th_context *th,th_context **thread_
                                          MUTARRAY_OWNER(M) = -1; }
 #define THREAD_ENTRY(TID)		((Integer)(TID)&ENTRY_MASK)
 #else  /* not MULTI_THREAD */
+#define loader_lock(ctx) ((void)0)
+#define loader_unlock(ctx) ((void)0)
 #define SYS_MUTEX_LOCK( M )
 #define SYS_MUTEX_LOCK_NOERROR( M )
 #define SYS_MUTEX_UNLOCK( M )

@@ -1,0 +1,57 @@
+:- import call_cleanup/2 from standard.
+:- dynamic seen/1, throw_in_cycle/0.
+:- table left/1, right/1.
+
+choice(one).
+choice(two).
+
+events(Expected) :-
+    findall(X,seen(X),Actual),
+    retractall(seen(_)),
+    ( Actual == Expected -> true ; throw(wrong_cleanup_order(Expected,Actual)) ).
+
+test :-
+    % Two choice points have returned answers. Release the inner one first.
+    catch((call_cleanup(choice(_),assertz(seen(outer))),
+           call_cleanup(choice(_),assertz(seen(inner))),
+           throw(abandoned)), abandoned, assertz(seen(caught))),
+    events([inner,outer,caught]),
+
+    % A nearer catch keeps the alternatives live. Ordinary backtracking
+    % must still obtain the second answer, then run cleanup exactly once.
+    findall(X,(call_cleanup(choice(X),assertz(seen(done))),
+               catch(throw(local),local,true)),[one,two]),
+    events([done]),
+
+    % A throw inside Goal after redo uses the original inner catcher.
+    catch((call_cleanup((true ; throw(later)),assertz(seen(redo))),fail),
+          later,assertz(seen(caught))),
+    events([redo,caught]),
+
+    % A handler may catch a private exception, or replace the pending one.
+    catch((call_cleanup(choice(_),catch(throw(local),local,assertz(seen(local)))),
+           throw(original)), original, assertz(seen(original))),
+    events([local,original]),
+    catch((call_cleanup(choice(_),(assertz(seen(cleanup)),throw(replacement))),
+           throw(original)), Ball, assertz(seen(Ball))),
+    events([cleanup,replacement]),
+
+    % The cut path must not replay cleanup on outer backtracking.
+    ( once(call_cleanup(choice(_),assertz(seen(cut)))), fail ; true ),
+    events([cut]),
+    test_tabled_throw,
+    writeln(cleanup_throw_ok).
+
+% This choice point is between two mutually recursive tabled generators.
+% Both tables must be usable again after the exception has been caught.
+left(X) :- call_cleanup(choice(_),assertz(seen(release))), right(X).
+left(seed).
+right(X) :- left(X).
+right(base) :- ( throw_in_cycle -> throw(cycle) ; true ).
+
+test_tabled_throw :-
+    assertz(throw_in_cycle),
+    catch(left(_),cycle,assertz(seen(caught))),
+    events([release,caught]), retractall(throw_in_cycle),
+    findall(X,left(X),Answers), setof:sort(Answers,[base,seed]),
+    retractall(seen(_)), abolish_table_pred(left/1), abolish_table_pred(right/1).

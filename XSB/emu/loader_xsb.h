@@ -101,3 +101,17 @@ extern byte *loader(CTXTdeclc char *, int, prolog_term);
 extern void env_type_set(CTXTdeclc Psc, byte, byte, xsbBool);
 extern void unload_seg(pseg);
 extern unsigned int read_magic(FILE *);
+extern byte *loader_dispatch_undefined_predicate(CTXTdeclc Psc);
+#ifdef MULTI_THREAD
+extern int loader_initialization_count;
+extern Integer loader_begin_initialization(CTXTdeclc char *);
+extern void loader_end_initialization(CTXTdeclc Integer);
+extern void loader_release_initializations(CTXTdecl);
+extern byte *loader_initialized_ep(CTXTdeclc Psc);
+#define initialized_predicate_ep(psc) \
+  ((XSB_ASYNINT_LOAD(loader_initialization_count) || \
+    cell_opcode(get_ep(psc)) == load_pred) ? \
+   loader_initialized_ep(CTXTc (psc)) : get_ep(psc))
+#else
+#define initialized_predicate_ep(psc) get_ep(psc)
+#endif

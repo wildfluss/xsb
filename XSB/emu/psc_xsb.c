@@ -408,6 +408,42 @@ DllExport Pair insert_module(int type, char *name)
 } /* insert_module */
 
 
+/* A module's ep is a tagged, interned filename, not executable code.  Do
+ * not rewrite load_inst/this_psc after publishing the module.  Intern strings
+ * before acquiring MUTEX_SYMBOL; snapshot users release it before allocating
+ * or constructing Prolog terms.  All post-insertion module ep access uses this
+ * lock, including the loader's conditional filename replacement. */
+byte *psc_ep_snapshot(Psc psc)
+{
+    byte *ep;
+    SYS_MUTEX_LOCK_NOERROR(MUTEX_SYMBOL);
+    ep = get_ep(psc);
+    SYS_MUTEX_UNLOCK_NOERROR(MUTEX_SYMBOL);
+    return ep;
+}
+
+void psc_set_module_ep(Psc psc, byte *filename)
+{
+    SYS_MUTEX_LOCK_NOERROR(MUTEX_SYMBOL);
+    psc->ep = filename;
+    SYS_MUTEX_UNLOCK_NOERROR(MUTEX_SYMBOL);
+}
+
+void psc_set_module_load_name(Psc psc, byte *filename)
+{
+    SYS_MUTEX_LOCK_NOERROR(MUTEX_SYMBOL);
+    if (!get_modloaded(psc)) psc->ep = filename;
+    SYS_MUTEX_UNLOCK_NOERROR(MUTEX_SYMBOL);
+}
+
+void psc_set_module_loaded(Psc psc, byte *filename)
+{
+    SYS_MUTEX_LOCK_NOERROR(MUTEX_SYMBOL);
+    psc_set_modloaded(psc,1);
+    psc->ep = filename;
+    SYS_MUTEX_UNLOCK_NOERROR(MUTEX_SYMBOL);
+}
+
 /* === link_sym: link a symbol into a given module ==================== */
 
 /*

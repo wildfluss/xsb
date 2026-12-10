@@ -1,0 +1,195 @@
+:- compiler_options([xpp_on]).
+#include "thread_defs_xsb.h"
+
+/* Capacity-one signal queue (max_queue_terms = 1 for threads created under
+   the flag): a sender whose signal finds the queue full blocks inside
+   XSB_THREAD_SIGNAL's wait_on_queue.  The audit gate phase 4 observes wait
+   registration, so the coordinator knows exactly when the sender is blocked.
+   Interrupting the blocked sender must retry (not duplicate) the send, so the
+   signal is delivered exactly once after the target drains.  A sender waiting
+   when the target retires must get an existence error; a deferred cancellation
+   must be delivered when the sender re-enables cancellation.  CTest timeouts
+   stay watchdogs only. */
+
+:- export test/0.
+
+test :-
+    capacity_run(A),
+    retire_run(B),
+    cancel_run(C),
+    must(A == delivered_once),
+    must(B = existence_error(_,_)),
+    must(C == sent_then_cancelled),
+    writeln(signal_capacity_threads_ok).
+
+/* Set the queue capacity only after the coordination queue exists, so the
+   public queue stays unbounded and only thread signal queues are capacity
+   one. */
+with_capacity_one(Goal) :-
+    xsb_flag(max_queue_terms,Old),
+    set_xsb_flag(max_queue_terms,1),
+    catch( ( call(Goal), set_xsb_flag(max_queue_terms,Old)
+           ; set_xsb_flag(max_queue_terms,Old), fail ),
+          E, (set_xsb_flag(max_queue_terms,Old), throw(E)) ).
+
+gate(Action,Q,Phase) :-
+    thread_request(XSB_QUEUE_AUDIT_REQUEST,Action,Q,Phase,_,_,_,_,_).
+
+/* --- shared pieces ---------------------------------------------------- */
+
+target(Q) :-
+    thread_send_message(Q,target_ready),
+    thread_get_message(go),
+    drain_signals,                    % explicit drain frees the capacity-one slot
+    thread_get_message(finish),
+    thread_send_message(Q,target_done).
+
+exiting_target(Q) :-
+    thread_send_message(Q,target_ready),
+    thread_get_message(exit),
+    thread_exit(retired).             % retire without touching the signal queue
+
+/* Run every queued signal goal (the same drain the interrupt handler uses). */
+drain_signals :-
+    repeat,
+    ( thread_take_signal(M) -> call(M), fail
+    ; true ), !.
+
+deliver(Q,Tag) :- thread_send_message(Q,delivered(Tag)).
+
+plain_sender(Q,T,Tag) :-
+    thread_send_message(Q,sender_started(Tag)),
+    thread_signal(T,signal_capacity_threads:deliver(Q,Tag)),
+    thread_send_message(Q,sender_done(Tag)).
+
+catching_sender(Q,T,Tag) :-
+    thread_send_message(Q,sender_started(Tag)),
+    catch(thread_signal(T,signal_capacity_threads:deliver(Q,Tag)),
+          E, thread_send_message(Q,send_error(E))),
+    thread_send_message(Q,sender_done(Tag)).
+
+/* Occupy the target's capacity-one signal queue without publishing an
+   interrupt, so a target blocked on a private queue cannot drain it early. */
+fill_signal_queue(Q,T) :-
+    xsb_flag(max_threads,Max), SigQ is T + Max,
+    thread_send_message(SigQ,signal_capacity_threads:deliver(Q,fill)).
+
+/* Read messages until Stop shows up; everything is collected, including Stop. */
+collect_until(Q,Stop,Msgs) :-
+    thread_get_message(Q,M),
+    ( M == Stop -> Msgs = [M]
+    ; collect_until(Q,Stop,Rest), Msgs = [M|Rest] ).
+
+/* --- scenario A: blocked sender interrupted, retried signal delivered once --- */
+
+capacity_run(Result) :-
+    message_queue_create(Q),
+    call_cleanup(capacity_run_q(Q,Result),safe_destroy_queue(Q)).
+
+capacity_run_q(Q,Result) :-
+    with_capacity_one(capacity_run_q_body(Q,Result)).
+
+capacity_run_q_body(Q,Result) :-
+    thread_create(signal_capacity_threads:target(Q),T,[]),
+    thread_get_message(Q,target_ready),
+    fill_signal_queue(Q,T),
+    xsb_flag(max_threads,Max), SigQ is T + Max,
+    gate(1,SigQ,4),                   % arm: observe wait registration on the signal queue
+    with_worker(signal_capacity_threads:plain_sender(Q,T,b),B,
+        scenario_a_body(Q,T,SigQ,B,Result)).
+
+scenario_a_body(Q,T,SigQ,B,Result) :-
+    thread_get_message(Q,sender_started(b)),
+    gate(2,0,0),                      % sender b is registered waiting on the full queue
+    must(\+ thread_peek_message(Q,sender_done(b))),
+    /* interrupt the blocked sender: the retry guard resends, no duplicate */
+    thread_signal(B,true),
+    thread_yield,
+    must(\+ thread_peek_message(Q,sender_done(b))),
+    gate(0,0,0),                      % release
+    thread_send_message(T,go),        % target drains the fill signal, freeing the slot
+    thread_join(B,BS), must(BS==true),
+    thread_send_message(T,finish),
+    collect_until(Q,target_done,Msgs),
+    catch(thread_cancel(T),_,true),
+    findall(Tag,member(delivered(Tag),Msgs),Tags),
+    ( (Tags == [fill,b] ; Tags == [b,fill]) -> Result = delivered_once
+    ; Result = bad_delivery(Msgs) ).
+
+/* --- scenario B: target retires while a sender waits on its full queue --- */
+
+retire_run(Result) :-
+    message_queue_create(Q),
+    call_cleanup(retire_run_q(Q,Result),safe_destroy_queue(Q)).
+
+retire_run_q(Q,Result) :-
+    with_capacity_one(retire_run_q_body(Q,Result)).
+
+retire_run_q_body(Q,Result) :-
+    thread_create(signal_capacity_threads:exiting_target(Q),T,[]),
+    thread_get_message(Q,target_ready),
+    fill_signal_queue(Q,T),
+    xsb_flag(max_threads,Max), SigQ is T + Max,
+    gate(1,SigQ,4),
+    with_worker(signal_capacity_threads:catching_sender(Q,T,r),B,
+        scenario_b_body(Q,T,SigQ,B,Result)).
+
+scenario_b_body(Q,T,SigQ,B,Result) :-
+    thread_get_message(Q,sender_started(r)),
+    gate(2,0,0),                      % sender r is waiting on the full queue
+    must(\+ thread_peek_message(Q,sender_done(r))),
+    gate(0,0,0),
+    thread_send_message(T,exit),      % target retires while r waits
+    thread_join(T,_),
+    thread_join(B,_),
+    wait_send_error(Q,Result).
+
+wait_send_error(Q,Result) :-
+    thread_get_message(Q,M),
+    ( M = send_error(error(existence_error(_,_),_)) -> Result = existence_error(_,_)
+    ; M = send_error(E) -> Result = unexpected(E)
+    ; wait_send_error(Q,Result) ).
+
+/* --- scenario C: cancellation deferred while waiting, delivered on enable --- */
+
+cancelling_sender(Q,T,Tag) :-
+    thread_disable_cancel,
+    thread_send_message(Q,sender_started(Tag)),
+    catch(( thread_signal(T,signal_capacity_threads:deliver(Q,Tag)),
+            thread_send_message(Q,sent(Tag)),
+            thread_enable_cancel,
+            thread_send_message(Q,not_cancelled(Tag)) ),
+          E, thread_send_message(Q,sender_result(cancelled(E)))).
+
+cancel_run(Result) :-
+    message_queue_create(Q),
+    call_cleanup(cancel_run_q(Q,Result),safe_destroy_queue(Q)).
+
+cancel_run_q(Q,Result) :-
+    with_capacity_one(cancel_run_q_body(Q,Result)).
+
+cancel_run_q_body(Q,Result) :-
+    thread_create(signal_capacity_threads:target(Q),T,[]),
+    thread_get_message(Q,target_ready),
+    fill_signal_queue(Q,T),
+    xsb_flag(max_threads,Max), SigQ is T + Max,
+    gate(1,SigQ,4),
+    with_worker(signal_capacity_threads:cancelling_sender(Q,T,c),B,
+        scenario_c_body(Q,T,SigQ,B,Result)).
+
+scenario_c_body(Q,T,SigQ,B,Result) :-
+    thread_get_message(Q,sender_started(c)),
+    gate(2,0,0),                      % sender c is waiting on the full queue
+    must(\+ thread_peek_message(Q,sent(c))),
+    thread_cancel(B),                 % deferred: c has cancellation disabled
+    thread_yield,
+    must(\+ thread_peek_message(Q,sent(c))),   % still blocked, not cancelled
+    gate(0,0,0),
+    thread_send_message(T,go),        % target drains; the send completes
+    thread_join(B,BS),
+    thread_send_message(T,finish),
+    collect_until(Q,target_done,Msgs),
+    catch(thread_cancel(T),_,true),
+    ( member(sent(c),Msgs), \+ member(not_cancelled(c),Msgs), BS \== true
+      -> Result = sent_then_cancelled
+    ; Result = unexpected(Msgs-BS) ).

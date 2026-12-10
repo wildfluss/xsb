@@ -2538,6 +2538,7 @@ read_until_right_brace([H|T],Tout,Return):-
 :- import get_breg/1 from machine.
 
 :- mode call_cleanup(?,?).
+/* Previous implementation of call_cleanup/2.
 call_cleanup(Goal,Cleanup):-
 	get_breg(BregBefore),
 	catch(Goal,E,cleanup_catcher(Cleanup,E)),
@@ -2550,6 +2551,34 @@ call_cleanup(Goal,Cleanup):-
 call_cleanup(_Goal,Cleanup):-
 	call(Cleanup),
 	fail.
+*/
+
+% The catch around Goal handles throws from Goal. Its caller can also throw
+% after receiving an answer with alternatives. State = returned tells
+% unwind_stack() to stop here so the helper's second clause runs Cleanup
+% before the outer catch. Backtracking into Goal undoes the binding.
+call_cleanup(Goal,Cleanup) :-
+        '$$call_cleanup'(_,Goal,Cleanup).  % The cut handler expects Cleanup last.
+
+'$$call_cleanup'(State,Goal,Cleanup) :-
+        get_breg(BregBefore),
+        catch(Goal,E,cleanup_catcher(Cleanup,E)),
+        get_breg(BregAfter),
+        ( BregBefore == BregAfter ->
+            '$$clean_up_block'(BregBefore),
+            call(Cleanup)
+        ; State = returned
+        ).
+'$$call_cleanup'(State,_Goal,Cleanup) :-
+        ( State == returned ->
+            % Keep the pending exception in Ball so Cleanup can use catch/3 itself.
+            xsb_thread_self(T),
+            get_exception_ball(T,Ball),
+            retractall('$$exception_ball'(T,_)),
+            ( call(Cleanup) -> true ; true ),
+            throw(Ball)
+        ; call(Cleanup), fail
+        ).
 
 cleanup_catcher(Cleanup,Error):- 
 	call(Cleanup),

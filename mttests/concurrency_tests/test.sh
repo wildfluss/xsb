@@ -1,0 +1,15 @@
+#!/bin/sh
+# Use an MT engine built with -DXSB_QUEUE_AUDIT and pass its absolute path.
+set -eu
+
+if [ "$#" -lt 1 ]; then
+    echo "Usage: $0 /absolute/path/to/audited-xsb" >&2
+    exit 2
+fi
+xsb=$1
+cd "$(dirname "$0")"
+for case in signal_race_threads signal_capacity_threads; do
+    python3 ../run_verified.py --timeout 120 --forbid 'Error (thread ' --expect "${case}_ok" -- \
+        "$xsb" --noprompt --quietload --nobanner --max_threads 8 \
+        -e "catch(((compile(mt_test_support),compile(lifetime_threads),compile($case),[$case],$case:test) -> halt(0) ; halt(1)), E, (writeln(E),halt(1)))."
+done

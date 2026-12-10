@@ -1207,7 +1207,11 @@ void call_conv xsb_basic_abort(char *message)
   th = find_context(tid);
 #endif
 
-  if( !wam_initialized )
+#ifdef MULTI_THREAD
+  if (!th || !wam_initialized)
+#else
+  if (!wam_initialized)
+#endif
   {
 	xsb_initialization_exit(message) ;
   }
@@ -1767,6 +1771,20 @@ int unwind_stack(CTXTdecl)
 	 between_sccs = 0;
      }
      CHECK_TRIE_ROOT(CTXTc b);
+     if ((CPtr)cp_pcreg(b) == call_cleanup_gl && cell_operand3(call_cleanup_gl) == 3) {
+       /* State is the first argument, saved last. If the caller threw after
+        * getting an answer, stop at this choice point. Copy the atom into
+        * its saved slot so the helper still sees 'returned' after untrailing
+        * and can run Cleanup before rethrowing. */
+       CPtr saved_state = b + CP_SIZE + 2;
+       Cell state = cell(saved_state);
+       XSB_Deref(state);
+       if (isstring(state)) {
+         /* The only atom the private State can contain is 'returned'. */
+         bld_copy(saved_state, state);
+         break;
+       }
+     }
      CHECK_CALL_CLEANUP(CTXTc b);
      b = cp_prevbreg(b);
    }

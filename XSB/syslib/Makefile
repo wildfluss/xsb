@@ -77,6 +77,8 @@ all: init $(ALL) finish
 	@cp -f $*${OBJEXT} $(OBJFILESAVED) || echo ""
 	echo 'mc($*, $(Option)).' >> cmd...
 
+loader${OBJEXT}: ../emu/loader_defs.h
+
 # The following is done because of brain damage in some make utilities
 # (notably Sun's), which don't take %.P %.H in the same dependency list
 %.P:   %.H

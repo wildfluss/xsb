@@ -267,6 +267,10 @@ thread_send_message(Message):-
 	thread_request(XSB_THREAD_SELF, Tid, _, _, _, _, _, _ ,_),
 	thread_send_message(Tid, Message).
 
+thread_send_message(Queue,Message) :-
+    xsb_configuration(engine_mode,'multi-threading'), !,
+    thread_send_message_mt(Queue,Message).
+
 thread_send_message(Queue,Message):- 
 	(integer(Queue) -> 
            code_to_buff(call(_,_,Message),0),
@@ -278,6 +282,31 @@ thread_send_message(Queue,Message):-
            ;  (var(Queue) -> 
 	          instantiation_error(thread_send_message/2,1,ground)
 	      ;   domain_error(queue_or_alias,Queue,thread_send_message/2,1,'') ) ) ),!.
+
+thread_send_message_mt(Queue,Message):-
+    (integer(Queue) -> send_buffered(THREAD_SEND_MESSAGE,Queue,Message)
+    ; atom(Queue), (get_alias(Queue,QUEUE_ALIAS,Qid) ; get_alias(Queue,THREAD_ALIAS,Qid)) ->
+        send_buffered(THREAD_SEND_MESSAGE,Qid,Message)
+    ; var(Queue) -> instantiation_error(thread_send_message/2,1,ground)
+    ; domain_error(queue_or_alias,Queue,thread_send_message/2,1,'') ), !.
+
+send_thread_signal(Id,Goal) :-
+    send_buffered(XSB_THREAD_SIGNAL,Id,Goal).
+
+/* Keep signal handlers out of the compile/send interval: they use asrtBuff
+ * too. A blocked send releases the guard and retries after its handler.
+ * The cleanup also restores delivery if compiling the message raises. */
+send_buffered(Request,Queue,Message) :-
+    thread_request(THREAD_QUEUE_SEND_BEGIN,_,_,_,_,_,_,_,_),
+    catch((send_compiled(Request,Queue,Message) -> true
+           ; thread_request(THREAD_QUEUE_SEND_END,_,_,_,_,_,_,_,_), fail),
+          Error,(thread_request(THREAD_QUEUE_SEND_END,_,_,_,_,_,_,_,_),throw(Error))).
+send_compiled(Request,Queue,Message) :-
+    code_to_buff(call(_,_,Message),0),
+    thread_request(Request,Queue,_,Interrupted,_,_,_,_,_),
+    ( Interrupted==1 -> send_buffered(Request,Queue,Message) ; true ).
+
+
 
 %------------------------------------------------------------
 
@@ -291,6 +320,18 @@ thread_get_signal(Message) :-
 	NewId is Tid + Max,
 	thread_get_message_1(NewId, Message).
 
+/* The MT handler may be reentered between Prolog calls. Keep the
+ * signal queue locked from the nonblocking lookup through acceptance. */
+thread_take_signal(Message) :-
+    thread_request(XSB_THREAD_SELF,Tid,_,_,_,_,_,_,_),
+    xsb_flag(max_threads,Max),
+    Queue is Tid + Max,
+    thread_request(THREAD_PEEK_MESSAGE,Queue,Message,Empty,_,_,_,_,_),
+    ( Empty == 1 ->
+        thread_request(THREAD_UNLOCK_QUEUE,Queue,_,_,_,_,_,_,_), fail
+    ; thread_request(THREAD_ACCEPT_MESSAGE,Queue,_,_,_,_,_,_,_)
+    ).
+
 thread_get_message(Queue,Message):-
 	(integer(Queue) -> 
 	   thread_get_message_1(Queue,Message)
@@ -301,6 +342,10 @@ thread_get_message(Queue,Message):-
 	       ;  domain_error(queue_or_alias,Queue,thread_get_message/2,1,'') ) ) ).
 
 %:- import writeln/1 from standard.
+thread_get_message_1(Queue,Message) :-
+    xsb_configuration(engine_mode,'multi-threading'), !,
+    thread_get_message_mt(Queue,Message).
+
 thread_get_message_1(Queue,Message):-
 %	writeln(calling(thread_get_message_1(Queue,Message))),
 	thread_request(THREAD_TRY_MESSAGE,Queue,MaybeMessage,_,_,_,_,_,_),
@@ -317,6 +362,22 @@ thread_get_message_1(Queue,Message):-
 	    thread_request(THREAD_ACCEPT_MESSAGE,Queue,_,_,_,_,_,_,_)),
 	!.
   
+thread_get_message_mt(Queue,Message):-
+    thread_request(THREAD_TRY_MESSAGE,Queue,MaybeMessage,Interrupted,_,_,_,_,_),
+    ( Interrupted==1 -> thread_get_message_1(Queue,Message)
+    ; MaybeMessage=Message -> thread_request(THREAD_ACCEPT_MESSAGE,Queue,_,_,_,_,_,_,_)
+    ; thread_scan_message(Queue,Message) ), !.
+
+/* An interrupted receive has no decoded message to accept. Start again after
+ * the handler, preserving selective receive when no interruption occurred. */
+thread_scan_message(Queue,Message) :-
+    thread_request(THREAD_RETRY_MESSAGE,Queue,MaybeMessage,Interrupted,_,_,_,_,_),
+    ( Interrupted==1 -> thread_get_message_1(Queue,Message)
+    ; MaybeMessage=Message -> thread_request(THREAD_ACCEPT_MESSAGE,Queue,_,_,_,_,_,_,_)
+    ; thread_scan_message(Queue,Message) ).
+
+
+
 %------------------------------------------------------------
 %:- import writeln/1 from standard.
 

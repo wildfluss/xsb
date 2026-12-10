@@ -112,6 +112,22 @@ typedef struct Message_Queue_Cell {
 
 #ifdef MULTI_THREAD
 
+struct ltrail {
+  CPtr *ltrail_top;
+  CPtr ltrail_vals[MAX_ARITY];
+};
+
+typedef struct th_context th_context;
+
+#define CTXT			th
+#define CTXTc			th ,
+
+#define CTXTdecl		th_context *th
+#define CTXTdeclc		th_context *th ,
+
+#define CTXTdecltype		th_context *
+#define CTXTdecltypec		th_context *,
+
 #include <sys/types.h>
 #include <stdio.h>
 #include <pthread.h>
@@ -121,6 +137,7 @@ typedef struct Message_Queue_Cell {
 #include "basictypes.h"
 #include "memory_xsb.h"
 #include "varstring_xsb.h"
+#include "function.h"
 #include "dynamic_stack.h"
 #include "psc_xsb.h"
 #include "tries.h"
@@ -289,7 +306,16 @@ struct th_context
   int _gSizeTmplt;
 
   /* for skiplist (1-level) to speed up tsiOrderedInsert */
-  SL_node_ptr _SL_header;
+  SL_node_ptr *_SL_header;
+  int _SL_max_level;
+  int _wam_initialized;
+  char *_xsb_segfault_message;
+  int _simplification_depth;
+  DynamicStack _simplGoalStack;
+  DynamicStack _simplAnsStack;
+  CPtr _read_canonical_return_location;
+  int _gc_strings;
+  struct ltrail _term_templ_trail, _term_var_trail;
 
   /* delay, simplification, etc. */
   Cell _cell_array[MAXTERMBUFSIZE];
@@ -387,6 +413,7 @@ struct th_context
   ClRef *_OldestCl;
   ClRef *_NewestCl;
   struct asrtBuff_t *_asrtBuff;	/* assert code buffer */
+  unsigned int loader_lock_depth;
   int    _i_have_dyn_mutex;	/* This thread has dynamic mutex, for asserted code read */
   
   struct random_seeds_t *_random_seeds;	/* struct containing seeds for random num gen */
@@ -535,6 +562,8 @@ unsigned int	to_be_cancelled :  1 ;
 
 /* allowing blocked threads to be wake up by signals */
 pthread_cond_t * cond_var_ptr ;
+int queue_operation_active;
+int queue_operation_interrupt;
 
   /* Incremental tabling */
 calllistptr _assumption_list_gl; 
@@ -553,7 +582,6 @@ struct hashtable * _incr_hashtable_chain;
 
 } ;
 
-typedef struct th_context th_context ;
 
 
 #define xsb_thread_id           (Integer)(th -> tid)
@@ -600,6 +628,18 @@ typedef struct th_context th_context ;
 
 #define asynint_code		(th->_asynint_code)
 #define asynint_val		(th->_asynint_val)
+#ifdef _MSC_VER
+#include <intrin.h>
+#define XSB_ASYNINT_LOAD(v) _InterlockedCompareExchange((volatile long *)&(v),0,0)
+#define XSB_ASYNINT_OR(v,bits) _InterlockedOr((volatile long *)&(v),(bits))
+#define XSB_ASYNINT_AND(v,bits) _InterlockedAnd((volatile long *)&(v),(bits))
+#define XSB_ASYNINT_STORE(v,bits) _InterlockedExchange((volatile long *)&(v),(bits))
+#else
+#define XSB_ASYNINT_LOAD(v) __atomic_load_n(&(v),__ATOMIC_ACQUIRE)
+#define XSB_ASYNINT_OR(v,bits) __atomic_fetch_or(&(v),(bits),__ATOMIC_ACQ_REL)
+#define XSB_ASYNINT_AND(v,bits) __atomic_fetch_and(&(v),(bits),__ATOMIC_ACQ_REL)
+#define XSB_ASYNINT_STORE(v,bits) __atomic_store_n(&(v),(bits),__ATOMIC_RELEASE)
+#endif
 
 #define trieinstr_unif_stk		(th->_trieinstr_unif_stk)
 #define trieinstr_unif_stkptr		(th->_trieinstr_unif_stkptr)
@@ -815,6 +855,14 @@ typedef struct th_context th_context ;
 #define  gAnsLeaf               (th->_gAnsLeaf)
 #define  gAnsTmplt              (th->_gAnsTmplt)
 #define  gSizeTmplt             (th->_gSizeTmplt)
+#define SL_max_level (th->_SL_max_level)
+#define wam_initialized (th->_wam_initialized)
+#define xsb_segfault_message (th->_xsb_segfault_message)
+#define simplification_depth_gl (th->_simplification_depth)
+#define simplGoalStack (th->_simplGoalStack)
+#define simplAnsStack (th->_simplAnsStack)
+#define read_canonical_return_location (th->_read_canonical_return_location)
+#define gc_strings (th->_gc_strings)
 #define  SL_header		(th->_SL_header)
 
 #define  cell_array                         (th->_cell_array)
@@ -900,19 +948,12 @@ typedef struct th_context th_context ;
 #define incr_heap_cell_array          (th-> _incr_heap_cell_array)
 #define incr_hashtable_chain          (th-> _incr_hashtable_chain)
 
-#define CTXT			th
-#define CTXTc			th ,
-
-#define CTXTdecl		th_context *th
-#define CTXTdeclc		th_context *th ,
-
-#define CTXTdecltype		th_context *
-#define CTXTdecltypec		th_context *,
-
 #else  // not multi-thread
 
 #define XSB_ASYNINT_LOAD(v) (v)
 #define XSB_ASYNINT_AND(v,bits) ((v) &= (bits))
+#define XSB_ASYNINT_OR(v,bits) ((v) |= (bits))
+#define XSB_ASYNINT_STORE(v,bits) ((v) = (bits))
 
 #define CTXT
 #define CTXTc

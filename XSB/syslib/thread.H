@@ -72,3 +72,6 @@
 
 
 
+
+:- import send_thread_signal/2 from mutex_xsb.
+:- import xsb_configuration/2 from xsb_configuration.

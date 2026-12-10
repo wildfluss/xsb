@@ -33,7 +33,7 @@
 
 :- import not_exists/1 from tables.
 :- import catch/3,throw/1,warning/1,(=..)/2, compound/1, call_c/1, cputime/1, abort/1,
-     hilog_functor/3 from standard.
+     hilog_functor/3,call_cleanup/2 from standard.
 :- import default_error_handler/1 from error_handler.
 :- import record_file_consultloaded/1, push_loaded_file/2,
 	pop_loaded_file/1 from consult.
@@ -59,7 +59,7 @@
 	formatted_io/5, slash/1, dirname_canonic/2, xsb_backtrace/1
    from machine.
 
-:- import xsb_sys_mutex_unlock/1 from thread.
+:- import xsb_sys_mutex_lock/1,xsb_sys_mutex_unlock/1 from thread.
 :- import current_prolog_flag/2 from curr_sym.
 :- import atom_to_term/2, term_to_atom/3, concat_atom/2 from string.
 :- import banner_control/1 from banner.

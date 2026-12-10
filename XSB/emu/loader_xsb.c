@@ -77,6 +77,7 @@
 #include "ptoc_tag_xsb_i.h"
 
 #include "wind2unix.h"
+#include "sig_xsb.h"
  
 /* === stuff used from elsewhere ======================================	*/
 
@@ -87,6 +88,190 @@ extern void add_prog_seg(Psc, byte *, size_t);
 extern void remove_prog_seg(byte *);
 extern void delete_predicate_table(CTXTdeclc TIFptr);
 extern char *expand_filename(char *filename);
+extern Pair build_call(CTXTdeclc Psc);
+extern Psc synint_proc(CTXTdeclc Psc, int);
+
+#if defined(WIN_NT) || defined(CYGWIN)
+#if defined(CYGWIN)
+extern int toupper(int);
+#else
+__declspec(dllimport) int toupper(int);
+#endif
+#define file_strcmp(fn1,fn2) strcasecmp(fn1,fn2)
+#define isslash(c) ((c) == '/' || (c) == '\\')
+int file_strncmp(char *fn1, char *fn2, size_t len) {
+  size_t i;
+  for (i = 0; i < len; i++) {
+    if (!(isslash(fn1[i]) && isslash(fn2[i])) &&
+	(toupper(fn1[i]) != toupper(fn2[i])))
+	return 1;
+  }
+  return 0;
+}
+#else
+#define file_strcmp(fn1,fn2) strcmp(fn1,fn2)
+#define file_strncmp(fn1,fn2,len) strncmp(fn1,fn2,len)
+#endif
+
+static void strip_object_privatizer(char *filename)
+{
+  char *suffix = strstr(filename,XSB_OBJ_EXTENSION_STRING);
+  if (suffix) *(suffix+XSB_OBJ_EXTENSION_LENGTH) = '\0';
+}
+
+#ifdef MULTI_THREAD
+/* Bytecode publication precedes execution of a file's initialization goals.
+ * Keep other engines outside that file until its existing cleanup scope ends. */
+typedef struct module_initialization {
+  char *filename;
+  Integer owner;
+  Integer scope_id;
+  struct module_initialization *next;
+} module_initialization;
+
+static module_initialization *initializations = NULL;
+static pthread_cond_t initialization_done;
+static pthread_once_t initialization_once = PTHREAD_ONCE_INIT;
+int loader_initialization_count = 0;
+static UInteger initialization_next_id = 0;
+
+static void initialize_loading_condition(void)
+{
+  if (pthread_cond_init(&initialization_done,NULL))
+    xsb_abort("Cannot initialize module loading condition");
+}
+
+Integer loader_begin_initialization(CTXTdeclc char *filename)
+{
+  module_initialization *scope = mem_alloc(sizeof(*scope),OTHER_SPACE);
+  scope->filename = expand_filename(filename);
+  strip_object_privatizer(scope->filename);
+  scope->owner = xsb_thread_id;
+  pthread_once(&initialization_once,initialize_loading_condition);
+  pthread_mutex_lock(&queue_wait_mutex);
+  if (initialization_next_id == (UInteger)XSB_MAXINT) {
+    pthread_mutex_unlock(&queue_wait_mutex);
+    mem_dealloc(scope->filename,MAXPATHLEN,OTHER_SPACE);
+    mem_dealloc(scope,sizeof(*scope),OTHER_SPACE);
+    xsb_resource_error(CTXTc "module initialization scopes","load",1);
+    return 0;
+  }
+  scope->scope_id = (Integer)++initialization_next_id;
+  scope->next = initializations;
+  initializations = scope;
+  XSB_ASYNINT_STORE(loader_initialization_count,
+                    XSB_ASYNINT_LOAD(loader_initialization_count)+1);
+  pthread_mutex_unlock(&queue_wait_mutex);
+  return scope->scope_id;
+}
+
+void loader_end_initialization(CTXTdeclc Integer scope_handle)
+{
+  module_initialization **link, *scope = NULL;
+  pthread_mutex_lock(&queue_wait_mutex);
+  for (link = &initializations; *link; link = &(*link)->next) {
+    if ((*link)->scope_id == scope_handle && (*link)->owner == xsb_thread_id) {
+      scope = *link;
+      *link = scope->next;
+      XSB_ASYNINT_STORE(loader_initialization_count,
+                        XSB_ASYNINT_LOAD(loader_initialization_count)-1);
+      pthread_cond_broadcast(&initialization_done);
+      break;
+    }
+  }
+  pthread_mutex_unlock(&queue_wait_mutex);
+  if (scope) {
+    mem_dealloc(scope->filename,MAXPATHLEN,OTHER_SPACE);
+    mem_dealloc(scope,sizeof(*scope),OTHER_SPACE);
+  }
+}
+
+void loader_release_initializations(CTXTdecl)
+{
+  module_initialization *scope;
+  Integer scope_id;
+  for (;;) {
+    pthread_mutex_lock(&queue_wait_mutex);
+    for (scope = initializations; scope && scope->owner != xsb_thread_id;
+         scope = scope->next) {}
+    scope_id = scope ? scope->scope_id : 0;
+    pthread_mutex_unlock(&queue_wait_mutex);
+    if (!scope_id) return;
+    loader_end_initialization(CTXTc scope_id);
+  }
+}
+
+/* queue_wait_mutex protects the scope list and the cancellation wait registration. */
+static int predicate_initializing(Psc psc, Integer owner)
+{
+  module_initialization *scope;
+  char *filename = NULL;
+  Psc module;
+  Cell data;
+  int pending = FALSE;
+  SYS_MUTEX_LOCK_NOERROR(MUTEX_SYMBOL);
+  if (get_type(psc) == T_PRED || get_type(psc) == T_DYNA ||
+      get_type(psc) == T_FORN || get_type(psc) == T_UDEF) {
+    data = (Cell)get_data(psc);
+    if (isstring(data)) filename = string_val(data);
+    else {
+      module = get_mod_for_psc(psc);
+      if (module != global_mod && isstring(get_ep(module)))
+        filename = string_val(get_ep(module));
+    }
+  }
+  if (filename) {
+    for (scope = initializations; scope; scope = scope->next) {
+      size_t length = strlen(scope->filename);
+      if (scope->owner != owner && !file_strncmp(scope->filename,filename,length) &&
+          (filename[length] == '\0' || filename[length] == '.')) {
+        pending = TRUE;
+        break;
+      }
+    }
+  }
+  SYS_MUTEX_UNLOCK_NOERROR(MUTEX_SYMBOL);
+  return pending;
+}
+
+byte *loader_initialized_ep(CTXTdeclc Psc psc)
+{
+  if (cell_opcode(get_ep(psc)) == load_pred)
+    return loader_dispatch_undefined_predicate(CTXTc psc);
+  pthread_mutex_lock(&queue_wait_mutex);
+  th->cond_var_ptr = &initialization_done;
+  while (predicate_initializing(psc,xsb_thread_id) &&
+         !(XSB_ASYNINT_LOAD(asynint_val) & THREADINT_MARK))
+    pthread_cond_wait(&initialization_done,&queue_wait_mutex);
+  th->cond_var_ptr = NULL;
+  pthread_mutex_unlock(&queue_wait_mutex);
+  if (XSB_ASYNINT_LOAD(asynint_val) & THREADINT_MARK) {
+    synint_proc(CTXTc psc,THREADSIG_CANCEL);
+    XSB_ASYNINT_AND(asynint_val,~THREADINT_MARK);
+    asynint_code = 0;
+    return pcreg;
+  }
+  return get_ep(psc);
+}
+#endif
+
+/* Recheck the predicate's entry instruction under the lock. Another thread
+ * may already have loaded it. If it still says load_pred, the Prolog
+ * undefined-predicate handler keeps the lock while resolving the call. */
+byte *loader_dispatch_undefined_predicate(CTXTdeclc Psc psc)
+{
+  byte *entry;
+  loader_lock(CTXT);
+  entry = get_ep(psc);
+  if (cell_opcode(entry) == load_pred) {
+    Psc target = (Psc)*(CPtr)(entry+sizeof(Cell));
+    bld_cs(reg+1,build_call(CTXTc target));
+    bld_int(reg+2,MYSIG_UNDEF);
+    return get_ep((Psc)pflags[MYSIG_UNDEF+INT_HANDLERS_FLAGS_START]);
+  }
+  loader_unlock(CTXT);
+  return entry;
+}
 
 /* === macros =========================================================	*/
 
@@ -779,27 +964,6 @@ void replace_form_by_act(char *name, prolog_term modformals, prolog_term modactu
 
 /* --------------------------------------------------------------------	*/
 
-#if defined(WIN_NT) || defined(CYGWIN)
-#if defined(CYGWIN)
-extern int toupper(int);
-#else
-__declspec(dllimport) int toupper(int);
-#endif
-#define file_strcmp(fn1,fn2) strcasecmp(fn1,fn2)
-#define isslash(c) ((c) == '/' || (c) == '\\')
-int file_strncmp(char *fn1, char *fn2, size_t len) {
-  size_t i;
-  for (i = 0; i < len; i++) {
-    if (!(isslash(fn1[i]) && isslash(fn2[i])) &&
-	(toupper(fn1[i]) != toupper(fn2[i])))
-	return 1;
-  }
-  return 0;
-}
-#else
-#define file_strcmp(fn1,fn2) strcmp(fn1,fn2)
-#define file_strncmp(fn1,fn2,len) strncmp(fn1,fn2,len)
-#endif
 
 /* Parse out disp and length of filename from a usermod import
    specification.
@@ -930,8 +1094,13 @@ static xsbBool load_one_sym(CTXTdeclc FILE *fd, char *filename, Psc cur_mod, int
       } else {
 	temp_pair = insert_module(0, modname);
 	mod = temp_pair->psc_ptr;
-	if (!is_xwam_filename(string_val(get_ep(mod)))) // set if not already loaded
-	  psc_set_ep(mod,(byte *)makestring(string_find(modfile,1)));
+	{
+          byte *filename_ep = (byte *)makestring(string_find(modfile,1));
+          SYS_MUTEX_LOCK_NOERROR(MUTEX_SYMBOL);
+          if (!is_xwam_filename(string_val(get_ep(mod)))) // set if not already loaded
+            mod->ep = filename_ep;
+          SYS_MUTEX_UNLOCK_NOERROR(MUTEX_SYMBOL);
+        }
       }
       if (t_definedas) {
 	static XSB_StrDefine(defasname);
@@ -1134,12 +1303,15 @@ static int seg_address_in_stack(CTXTdeclc pseg seg) {
 
   if (address_in_seg(pcreg,seg)) return TRUE;
 
-  instruction = *(tmp_cpreg-2*sizeof(Cell));
-  while (tmp_cpreg && (instruction == call || instruction == trymeorelse)) {
+  /* Walk saved continuations to see whether this engine can return into seg.
+     For call and trymeorelse, the opcode is two cells before the return address.
+     Stop at NULL or the initial continuation (halt_inst) before looking back. */
+  while (tmp_cpreg && tmp_cpreg != (pb)&halt_inst) {
+    instruction = *(tmp_cpreg-2*sizeof(Cell));
+    if (instruction != call && instruction != trymeorelse) break;
     if (address_in_seg(tmp_cpreg,seg)) return TRUE;
     tmp_cpreg = *((byte **)tmp_ereg-1);
     tmp_ereg = *(CPtr *)tmp_ereg;
-    instruction = *(tmp_cpreg-2*sizeof(Cell));
   }
   while (tmp_breg && tmp_breg != cp_prevbreg(tmp_breg)) {
     if (address_in_seg(cp_pcreg(tmp_breg),seg)) return TRUE;
@@ -1235,8 +1407,7 @@ static byte *loader1(CTXTdeclc FILE *fd, char *filename, int exp, int immutable,
       if (pflags[VERBOSENESS_LEVEL]) { printf("Immutable: first load of module: %s\n",name);}
       psc_set_immutable(cur_mod,1);
     }
-    psc_set_modloaded(cur_mod,1);
-    psc_set_ep(cur_mod,(byte *)makestring(filename)); // psc->filename for module.
+    psc_set_module_loaded(cur_mod,(byte *)makestring(filename));
   }
   get_obj_word_bb(&psc_count);
   if (!load_syms(CTXTc fd, filename, (int)psc_count, 0, cur_mod, exp, modformals, modpars ))
@@ -1417,9 +1588,24 @@ byte *loader(CTXTdeclc char *file, int exp, prolog_term modpars) // add arg of a
   unsigned int magic_num;
   byte *first_inst = NULL; int is_immutable;
 
+#ifdef WIN_NT
+  _set_doserrno(0);
+#endif
   fd = fopen(file, "rb"); /* "b" needed for DOS. -smd */
   //  fprintf(logfile,"opening: %s (%s)\n",file,"rb");
-  if (!fd) {printf("open failed for %s\n",file); return NULL;}
+  if (!fd) {
+    int open_error = errno;
+#ifdef WIN_NT
+    unsigned long windows_error = 0;
+    _get_doserrno(&windows_error);
+    fprintf(stderr, "open failed for %s: %s (errno %d, Windows error %lu)\n",
+            file, strerror(open_error), open_error, windows_error);
+#else
+    fprintf(stderr, "open failed for %s: %s (errno %d)\n",
+            file, strerror(open_error), open_error);
+#endif
+    return NULL;
+  }
   if (flags[LOG_ALL_FILES_USED]) {
     char *dummy; /* to squash a warning */
     char current_dir[MAX_CMD_LEN];
@@ -1458,11 +1644,8 @@ byte *loader(CTXTdeclc char *file, int exp, prolog_term modpars) // add arg of a
     if (magic_num == 0x11121307 || magic_num == 0x11121305 || magic_num == 0x1112130a) {
       //      printf("Prolog magic num 0x%x\n",magic_num);
     char *efilename = expand_filename(file);
-    char *xwamaddr;
     // take off trailing privatizer if nec, for messages
-    if ((xwamaddr = strstr(efilename,XSB_OBJ_EXTENSION_STRING))) {
-      *(xwamaddr+XSB_OBJ_EXTENSION_LENGTH) = '\0';
-    }
+    strip_object_privatizer(efilename);
     char *filename = string_find(efilename,1);
     mem_dealloc(efilename,MAXPATHLEN,OTHER_SPACE);
     first_inst = loader1(CTXTc fd,filename,exp,is_immutable,modpars);  // pass actual par list as arg

@@ -1,0 +1,32 @@
+/* XSB's unwind paths may revisit a call_cleanup handler (see
+   xsbtests/xsbsmt_client_tests/test_scope_lifetime.P), so handlers must be
+   idempotent: the first destroy releases the queue, repeats are no-ops. */
+safe_destroy_queue(Q) :-
+    catch(message_queue_destroy(Q), error(existence_error(_,_),_), true).
+
+/* Narrowly scoped step diagnostics: report mode, step and the full thread
+   incarnation id, distinguishing success, ordinary failure and exception,
+   then preserve the original outcome (re-fail or rethrow).  Successful steps
+   stay silent so normal runs are unchanged. */
+diag(Mode,Step,Id,Goal) :-
+    catch( ( call(Goal) -> Outcome = success ; Outcome = failure ),
+           Ball, Outcome = exception(Ball) ),
+    (  Outcome == success -> true
+    ;  writeln(user_error, lt_diag(Mode,Step,Id,Outcome)),
+       flush_output(user_error),
+       (  Outcome == failure -> fail
+       ;  throw(Ball) )
+    ).
+
+/* Goal and Body are explicitly module-qualified by callers. Body must join
+   and check normal outcomes; cleanup cancels/reaps an unjoined worker. */
+with_worker(Goal,Id,Body) :-
+    must(thread_create(Goal,Id)),
+    call_cleanup(call(Body),cleanup_workers([Id])).
+cleanup_workers([]).
+cleanup_workers([Id|Ids]) :-
+    catch(thread_cancel(Id),_,true),
+    catch(thread_join(Id,_),_,true),
+    cleanup_workers(Ids).
+
+must(Goal) :- (call(Goal) -> true ; throw(assertion_failed(Goal))).

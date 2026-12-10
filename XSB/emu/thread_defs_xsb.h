@@ -97,6 +97,10 @@
 #define INTERRUPT_WITH_GOAL             55
 #define HANDLE_GOAL_INTERRUPT           56
 #define INTERRUPT_DEALLOC               57
+#define XSB_QUEUE_AUDIT_REQUEST          58
+#define THREAD_QUEUE_SEND_BEGIN          59
+#define THREAD_QUEUE_SEND_END            60
+#define XSB_THREAD_SIGNAL                61
 
 /* MUTEX KINDS (under LINUX) */
 

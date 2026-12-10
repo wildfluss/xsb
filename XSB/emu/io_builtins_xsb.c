@@ -882,7 +882,11 @@ int read_canonical(CTXTdecl)
   return TRUE;
 }
 
+#ifndef MULTI_THREAD
 CPtr read_canonical_return_location;
+#else
+pthread_mutex_t open_files_owner_mutex = PTHREAD_MUTEX_INITIALIZER;
+#endif
 
 Cell read_canonical_return_var(CTXTdeclc int code) {
   switch (code) {

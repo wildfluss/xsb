@@ -161,6 +161,10 @@ extern unsigned long enc[], dec[];
 #define int_val(dcell) (Integer)dec_int(dcell)
 #define makeint(val) (Cell)((enc_int(val)) | XSB_INT)
 
+/* Prolog's bitwise shift uses the machine integer bit pattern.  Shift the
+   unsigned representation so negative inputs have defined C behavior. */
+#define xsb_shift_left(value, count) ((Integer)((UInteger)(value) << (count)))
+
 /* string manipulation */
 #define string_val(dcell) (char *)dec_addr(dcell)
 #define makestring(str) (Cell)(enc_addr(str) | XSB_STRING)

@@ -77,6 +77,7 @@
 #include "register.h"
 #include "flags_xsb.h"
 #include "loader_xsb.h"
+#include "loader_defs.h"
 #include "binding.h"
 #include "tab_structs.h"
 #include "builtin.h"
@@ -361,7 +362,7 @@ char *get_filename_for_psc(Psc psc) {
   struct psc_rec *psc_data = get_data(psc);
   if (IsNULL(psc_data)) return "unknown";
   if (isstring((Cell)psc_data)) return string_val((Cell)psc_data);
-  return string_val(get_ep(psc_data));
+  return string_val(psc_ep_snapshot(psc_data));
 }
 
 inline Cell iso_ptoc_callable(CTXTdeclc int argnum,const char * PredString)
@@ -872,10 +873,12 @@ DllExport int is_proper_list(Cell term)	/* for standard preds */
 //  Need to expand this.
 #define MAX_LOCAL_TRAIL_SIZE MAX_ARITY
 
+#ifndef MULTI_THREAD
 struct ltrail {
   CPtr *ltrail_top;
   CPtr ltrail_vals[MAX_LOCAL_TRAIL_SIZE];
 };
+#endif
 
 #define local_bind_var(term,local_trail)	\
   follow(term) = makenil;			\
@@ -890,9 +893,18 @@ struct ltrail {
 # define ltrail_base(local_trail) &(local_trail.ltrail_vals[0])-1;
 
 //struct ltrail mini_trail;
+#ifndef MULTI_THREAD
 struct ltrail templ_trail, var_trail;
+#endif
+#ifdef MULTI_THREAD
+#define term_templ_trail (th->_term_templ_trail)
+#define term_var_trail (th->_term_var_trail)
+#else
+#define term_templ_trail templ_trail
+#define term_var_trail var_trail
+#endif
 
-int is_most_general_term(Cell term)
+int is_most_general_term(CTXTdeclc Cell term)
 {
 
   XSB_Deref(term);
@@ -907,7 +919,7 @@ int is_most_general_term(Cell term)
       register Cell addr;
       void *var_trail_base;
 
-      var_trail.ltrail_top = var_trail_base = ltrail_base(var_trail);
+      term_var_trail.ltrail_top = var_trail_base = ltrail_base(term_var_trail);
       psc = get_str_psc(term);
       taddr = clref_val(term);
       arity = (int) get_arity(psc);
@@ -916,13 +928,13 @@ int is_most_general_term(Cell term)
 	addr = cell(taddr+i);
 	XSB_Deref(addr);
 	if (isnonvar(addr)) {
-	  undo_ltrail_bindings(&var_trail,var_trail_base);
+	  undo_ltrail_bindings(&term_var_trail,var_trail_base);
 	  return FALSE;
 	} else {
-	  local_bind_var(addr,&var_trail);
+	  local_bind_var(addr,&term_var_trail);
 	}
       }
-      undo_ltrail_bindings(&var_trail,var_trail_base);
+      undo_ltrail_bindings(&term_var_trail,var_trail_base);
       return TRUE;
     }
   case XSB_LIST:
@@ -930,20 +942,20 @@ int is_most_general_term(Cell term)
       register Cell addr;
       void *var_trail_base;
 
-      var_trail.ltrail_top = var_trail_base = ltrail_base(var_trail);
+      term_var_trail.ltrail_top = var_trail_base = ltrail_base(term_var_trail);
       while (islist(term)) {
 	addr = get_list_head(term);
 	XSB_Deref(addr);
 	if (isnonvar(addr)) {
-	  undo_ltrail_bindings(&var_trail,var_trail_base);
+	  undo_ltrail_bindings(&term_var_trail,var_trail_base);
 	  return FALSE;
 	} else {
-	  local_bind_var(addr,&var_trail);
+	  local_bind_var(addr,&term_var_trail);
 	  term = get_list_tail(term);
 	  XSB_Deref(term);
 	}
       }
-      undo_ltrail_bindings(&var_trail,var_trail_base);
+      undo_ltrail_bindings(&term_var_trail,var_trail_base);
       return isnil(term);
     }
   default:
@@ -1391,6 +1403,7 @@ void init_builtin_table(void)
   set_builtin_table(COPY_TERM_3,"copy_term_3");
   set_builtin_table(UNNUMBERVARS,"unnumbervars");
   set_builtin_table(LOG_ITH0,"log_ith0");
+  set_builtin_table(LOADER_INIT_SCOPE,"loader_init_scope");
   set_builtin_table(MARK_HEAP, "mark_heap");
   set_builtin_table(GC_STUFF, "gc_stuff");
   set_builtin_table(FINDALL_INIT, "$$findall_init");
@@ -1844,8 +1857,9 @@ int builtin_call(CTXTdeclc byte number)
 			/* prop: as a buffer pointer */
     Psc psc = (Psc)ptoc_addr(1);
     /* ep contains filename ptr if its a module psc */
-    if (isstring(get_ep(psc))) ctop_string(CTXTc 2, string_val(get_ep(psc)));
-    else ctop_int(CTXTc 2, (Integer)get_ep(psc));
+    byte *ep = psc_ep_snapshot(psc);
+    if (isstring(ep)) ctop_string(CTXTc 2, string_val(ep));
+    else ctop_int(CTXTc 2, (Integer)ep);
     break;
   }
   case PSC_SET_EP: {	       /* R1: +PSC; R2: +int */
@@ -1853,7 +1867,9 @@ int builtin_call(CTXTdeclc byte number)
     byte *ep = (pb)ptoc_int(CTXTc 2);
     if (ep == (byte *)NULL) psc_set_ep(psc,(byte *)(&(psc->load_inst)));
     else if (ep == (byte *)4) psc_set_ep(psc,(byte *)&fail_inst);
-    else psc_set_ep(psc,(byte *)ptoc_tag(CTXTc 2)); /* for module psc's */
+    else if (isstring(ptoc_tag(CTXTc 2)))
+      psc_set_module_ep(psc,(byte *)ptoc_tag(CTXTc 2)); /* module filename */
+    else psc_set_ep(psc,(byte *)ptoc_tag(CTXTc 2));
     break;
   }
 
@@ -1941,13 +1957,14 @@ int builtin_call(CTXTdeclc byte number)
 	xsb_domain_error(CTXTc "module_name_size",ptoc_tag(CTXTc 1),"term_new_mod/3",1);
       split_modspec(modname,NULL,modwpars,filename);
       modpsc = pair_psc(insert_module(0,modwpars));
-      psc_set_ep(modpsc,(byte *)makestring(string_find(filename,1)));
+      psc_set_module_load_name(modpsc,(byte *)makestring(string_find(filename,1)));
     }
     newtermpsc = pair_psc(insert_psc(get_name(termpsc),get_arity(termpsc),modpsc,&new));
     if (import_from_usermod) {
-      if (new) printf("ERROR: shouldn't be new\n");
-      //printf("usermod predicate: %s/%d type: %x, env: %x\n",get_name(newtermpsc),get_arity(newtermpsc),get_type(newtermpsc),get_env(newtermpsc));
-      if (!(isstring(get_data(newtermpsc)) && strcmp(string_val(get_data(newtermpsc)),modname) == 0)) {
+      /* Bare usermod construction must preserve an imported predicate's PSC.
+         Only an explicit usermod(File) specification associates a load file. */
+      if (strcmp(modname,"usermod") != 0 &&
+          !(isstring(get_data(newtermpsc)) && strcmp(string_val(get_data(newtermpsc)),modname) == 0)) {
 	psc_set_data(newtermpsc, (Psc)makestring(string_find(modname,1)));
 	psc_set_env(newtermpsc,T_UNLOADED);  // force reload if diff/new File
 	//printf("set env to T_UNLOADED\n");
@@ -2026,8 +2043,8 @@ int builtin_call(CTXTdeclc byte number)
     	pflags[flagname] = flagval;
     else flags[flagname] = flagval;
     if (flags[DEBUG_ON]||flags[HITRACE]||pflags[CLAUSE_INT])
-      asynint_val |= MSGINT_MARK;
-    else asynint_val &= ~MSGINT_MARK;
+      XSB_ASYNINT_OR(asynint_val, MSGINT_MARK);
+    else XSB_ASYNINT_AND(asynint_val, ~MSGINT_MARK);
     break;
   }
   case BUFF_ALLOC: {	/* R1: size (+integer); R2: -buffer; */
@@ -2153,7 +2170,7 @@ int builtin_call(CTXTdeclc byte number)
     /* Note: this procedure does not save cpreg, hence is more like */
     /* an "execute" instruction, and must be used as the last goal!!!*/
     Cell term = ptoc_tag(CTXTc 1);
-    /* in call_xsb_i.h */
+    /* in call_xsb.c */
     return prolog_call0(CTXTc term);
   }
 
@@ -2175,8 +2192,8 @@ int builtin_call(CTXTdeclc byte number)
       }
       //      newpsc = pair_psc(insert(string_val(goal),(byte)k,(Psc)flags[CURRENT_MODULE],&new));
       newpsc = pair_psc(insert_psc(string_val(goal),k,(Psc)flags[CURRENT_MODULE],&new));
-      pcreg = get_ep(newpsc);
-      if (asynint_val) intercept(CTXTc newpsc);
+      if (!XSB_ASYNINT_LOAD(asynint_val) || !intercept(CTXTc newpsc))
+        pcreg = initialized_predicate_ep(newpsc);
       return TRUE;
     } else if (isconstr(goal)) {
       Psc modpsc, psc = get_str_psc(goal);
@@ -2214,8 +2231,8 @@ int builtin_call(CTXTdeclc byte number)
 	}
 	//printf("inserting\n");  
 	newpsc = pair_psc(insert_psc(string_val(goal),k,modpsc,&new));
-	pcreg = get_ep(newpsc);
-	if (asynint_val) intercept(CTXTc newpsc);
+	if (!XSB_ASYNINT_LOAD(asynint_val) || !intercept(CTXTc newpsc))
+	  pcreg = initialized_predicate_ep(newpsc);
 	return TRUE;
       }
       arity = get_arity(psc);
@@ -2242,8 +2259,8 @@ int builtin_call(CTXTdeclc byte number)
 	psc_set_env(newpsc,T_UNLOADED);
 	psc_set_type(newpsc, T_ORDI);
       }
-      pcreg = get_ep(newpsc);
-      if (asynint_val) intercept(CTXTc newpsc);
+      if (!XSB_ASYNINT_LOAD(asynint_val) || !intercept(CTXTc newpsc))
+        pcreg = initialized_predicate_ep(newpsc);
       return TRUE;
     } else {
       if (isnonvar(goal))
@@ -2263,7 +2280,7 @@ int builtin_call(CTXTdeclc byte number)
     int  value = (int)ptoc_int(CTXTc 3);  /* Cannot be delayed! R3 may be reused */
     pcreg = (byte *)ptoc_int(CTXTc 1);
 
-    /* in call_xsb_i.h */
+    /* in call_xsb.c */
     return prolog_code_call(CTXTc term,value);
   }
   case SUBSTRING: /* R1: +String; R2,R3: +begin/end offset; R4: -OutSubstr */
@@ -2378,6 +2395,25 @@ int builtin_call(CTXTdeclc byte number)
     }
     break;
   }
+  case LOADER_INIT_SCOPE: {
+    Integer initialization_mode = ptoc_int(CTXTc 1);
+    if (initialization_mode == LOADER_CALL_CLEANUP_INITIALIZED) {
+      extern CPtr call_cleanup_gl;
+      ctop_int(CTXTc 3,call_cleanup_gl != NULL);
+      break;
+    }
+    if (initialization_mode != LOADER_INIT_BEGIN && initialization_mode != LOADER_INIT_END)
+      return FALSE;
+#ifdef MULTI_THREAD
+    if (initialization_mode == LOADER_INIT_BEGIN)
+      ctop_int(CTXTc 3,loader_begin_initialization(CTXTc ptoc_longstring(CTXTc 2)));
+    else loader_end_initialization(CTXTc ptoc_int(CTXTc 2));
+#else
+    ctop_int(CTXTc 3,0);
+#endif
+    break;
+  }
+
   case CODE_LOAD:		/* R1: +FileName, bytecode file to be loaded */
 				/* R2: -int, addr of 1st instruction;	     */
 				/*	0 indicates an error                 */
@@ -2915,9 +2951,7 @@ case WRITE_OUT_PROFILE:
     ctop_string(CTXTc 2, dirname_canonic(ptoc_longstring(CTXTc 1)));
     break;
   case SLASH_BUILTIN: {  /* R1: -Slash. Tells what kind of slash the OS uses */
-    static char slash_string[2];
-    slash_string[0] = SLASH;
-    slash_string[1] = '\0';
+    char slash_string[2] = {SLASH, '\0'};
     ctop_string(CTXTc 1, slash_string);
     break;
   }
@@ -2960,8 +2994,8 @@ case WRITE_OUT_PROFILE:
     CPtr anslist, tanslist, tail;
     int max_num_vars;
     void *templ_trail_base, *var_trail_base;
-    templ_trail.ltrail_top = templ_trail_base = ltrail_base(templ_trail);
-    var_trail.ltrail_top = var_trail_base = ltrail_base(var_trail);
+    term_templ_trail.ltrail_top = templ_trail_base = ltrail_base(term_templ_trail);
+    term_var_trail.ltrail_top = var_trail_base = ltrail_base(term_var_trail);
 
     max_num_vars = count_variable_occurrences(ptoc_tag(CTXTc 1))+count_variable_occurrences(ptoc_tag(CTXTc 3));
     if (max_num_vars > MAX_LOCAL_TRAIL_SIZE) xsb_error("Buffer overflow in EXCESS_VARS: %d\n",max_num_vars);
@@ -2978,7 +3012,7 @@ case WRITE_OUT_PROFILE:
 	  if (isattv(ovar)) ovar = dec_addr(ovar);
 	  cell(tanslist) = makelist(hreg);
 	  bld_ref(hreg,ovar);
-	  local_bind_var(ovar, &var_trail);
+	  local_bind_var(ovar, &term_var_trail);
 	  tanslist = hreg+1;
 	  hreg += 2;
 	  startvlist = get_list_tail(startvlist);
@@ -2993,12 +3027,12 @@ case WRITE_OUT_PROFILE:
       }
     }
     templ = ptoc_tag(CTXTc 2);
-    make_ground(templ, &var_trail);
+    make_ground(templ, &term_var_trail);
     term = ptoc_tag(CTXTc 1);
-    tail = excess_vars(CTXTc term,tanslist,(int)ptoc_int(CTXTc 4),&templ_trail,&var_trail);
+    tail = excess_vars(CTXTc term,tanslist,(int)ptoc_int(CTXTc 4),&term_templ_trail,&term_var_trail);
     cell(tail) = makenil;
-    undo_ltrail_bindings(&templ_trail,templ_trail_base);
-    undo_ltrail_bindings(&var_trail,var_trail_base);
+    undo_ltrail_bindings(&term_templ_trail,templ_trail_base);
+    undo_ltrail_bindings(&term_var_trail,var_trail_base);
     retlist = ptoc_tag(CTXTc 5);
     if (list_unifiable(CTXTc retlist)) return unify(CTXTc (Cell)anslist,retlist);
     else xsb_type_error(CTXTc "list",retlist,"term_variables/2",2);
