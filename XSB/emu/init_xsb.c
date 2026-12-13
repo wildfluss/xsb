@@ -56,6 +56,7 @@
 #include "hash_xsb.h"
 #include "heap_xsb.h"
 #include "memory_xsb.h"
+#include "subp.h"
 #include "register.h"
 #include "tries.h"
 #include "choice.h"
@@ -1003,19 +1004,18 @@ char *init_para(CTXTdeclc int flag, int argc, char *argv[]) {
   init_system_threads(th) ;
 #endif
 
-  //#ifndef MULTI_THREAD
+#ifndef MULTI_THREAD
   forest_log_buffer_1 = &fl_buffer_1;
   forest_log_buffer_2 = &fl_buffer_2;
   forest_log_buffer_3 = &fl_buffer_3;
-
-  forest_log_buffer_1->fl_buffer = (char *) mem_alloc(MAXTERMBUFSIZE, BUFF_SPACE);
-  //  forest_log_buffer_1->fl_size = MAXTERMBUFSIZE;
+  forest_log_buffer_1->fl_buffer = (char *)mem_alloc(MAXTERMBUFSIZE, BUFF_SPACE);
   forest_log_buffer_1->fl_size = MAXTERMBUFSIZE;
-  forest_log_buffer_2->fl_buffer = (char *) mem_alloc(MAXTERMBUFSIZE, BUFF_SPACE);
+  forest_log_buffer_2->fl_buffer = (char *)mem_alloc(MAXTERMBUFSIZE, BUFF_SPACE);
   forest_log_buffer_2->fl_size = MAXTERMBUFSIZE;
-  forest_log_buffer_3->fl_buffer = (char *) mem_alloc(MAXTERMBUFSIZE, BUFF_SPACE);
+  forest_log_buffer_3->fl_buffer = (char *)mem_alloc(MAXTERMBUFSIZE, BUFF_SPACE);
   forest_log_buffer_3->fl_size = MAXTERMBUFSIZE;
-  //#endif
+#endif
+
   return ( (char *) flags[BOOT_MODULE] );
 
 } /* init_para() */
@@ -1030,6 +1030,10 @@ char *init_para(CTXTdeclc int flag, int argc, char *argv[]) {
 void init_thread_structures(CTXTdecl)
 {
   int i;
+
+  /* External solver cleanup */
+  th->_native_cleanups = NULL;
+  th->_native_cleanup_running = 0;
   
   asynint_code = 0;
   XSB_ASYNINT_STORE(asynint_val, 0);
@@ -1097,6 +1101,10 @@ void init_thread_structures(CTXTdecl)
   trans_abol_answer_stack_top = 0;
   trans_abol_answer_stack = NULL;
   trans_abol_answer_stack_size = 0;
+
+  trans_abol_answer_array_top = 0;
+  trans_abol_answer_array = NULL;
+  trans_abol_answer_array_size = 0;
 
   ta_done_subgoal_stack_top = 0;
   ta_done_subgoal_stack = NULL;
@@ -1272,8 +1280,13 @@ void init_thread_structures(CTXTdecl)
   th->last_ans = 1;
   pthread_cond_init( &th->cond_var, NULL );
 #endif
+  /* Workers enable signals on entry to thread_run. Engine zero is already live. */
   th->enable_cancel = (th == main_thread_gl);
+  th->c_callable_worker = FALSE;
   th->to_be_cancelled = FALSE;
+  th->cond_var_ptr = NULL;
+  th->queue_operation_active = 0;
+  th->queue_operation_interrupt = 0;
   th->_wam_initialized = FALSE;
   th->_xsb_segfault_message = xsb_default_segfault_msg;
   th->_simplification_depth = 0;
@@ -1281,34 +1294,97 @@ void init_thread_structures(CTXTdecl)
   th->_gc_strings = FALSE;
   th->_SL_header = NULL;
   th->_SL_max_level = 0;
-  th->queue_operation_active = 0;
-  th->queue_operation_interrupt = 0;
-  th->cond_var_ptr = NULL;
 
-  for (i = 0;i <= 20;i++) 
+  for (i = 0; i < (int)sizeof(bioldarg); i++)
     bioldarg[i] = i;
+
+  forest_log_buffer_1 = &fl_buffer_1;
+  forest_log_buffer_2 = &fl_buffer_2;
+  forest_log_buffer_3 = &fl_buffer_3;
+  forest_log_buffer_1->fl_buffer = (char *)mem_alloc(MAXTERMBUFSIZE, BUFF_SPACE);
+  forest_log_buffer_1->fl_size = MAXTERMBUFSIZE;
+  forest_log_buffer_2->fl_buffer = (char *)mem_alloc(MAXTERMBUFSIZE, BUFF_SPACE);
+  forest_log_buffer_2->fl_size = MAXTERMBUFSIZE;
+  forest_log_buffer_3->fl_buffer = (char *)mem_alloc(MAXTERMBUFSIZE, BUFF_SPACE);
+  forest_log_buffer_3->fl_size = MAXTERMBUFSIZE;
 
 }
 
 void cleanup_thread_structures(CTXTdecl)
 {
   void tstFreeDynStacks(CTXTdecl);
-  tstFreeDynStacks(CTXT);
 
+#ifdef CONC_COMPL
+  pthread_cond_destroy(&th->cond_var);
+#endif
+  destroy_hash_table(&bt_storage_hash_table);
+
+  /* Account for the final stack capacities, including any resizing. */
+  mem_space_adjust(pdl.size*K, 0, -1);
+  mem_space_adjust(glstack.size*K, 0, -1);
+  mem_space_adjust(tcpstack.size*K, 0, -1);
+  mem_space_adjust(complstack.size*K, 0, -1);
   free(glstack.low) ;
   free(tcpstack.low) ;
   free(complstack.low) ;
   free(pdl.low) ;
 
   /* these are allocated in init_thread_structures() */
+  { int sb;
+    for (sb = 0; sb < MAXSBUFFS; sb++) {
+      if (LSBuff[sb]) {
+        XSB_StrDestroy(LSBuff[sb]);
+        mem_dealloc(LSBuff[sb],sizeof(VarString),OTHER_SPACE);
+      }
+    }
+  }
   mem_dealloc(LSBuff,sizeof(VarString *)*MAXSBUFFS,OTHER_SPACE);
   mem_dealloc(rc_vars,MAXVAR*sizeof(struct vartype),OTHER_SPACE);
   mem_dealloc(token,sizeof(struct xsb_token_t),OTHER_SPACE); 
   mem_dealloc(a_tstCCPStack,sizeof(struct tstCCPStack_t),OTHER_SPACE);
+  free(a_variant_cont->subterms.stack.ptr);
+  free(a_variant_cont->bindings.stack.ptr);
   mem_dealloc(a_variant_cont,sizeof(struct VariantContinuation),OTHER_SPACE);
   mem_dealloc(a_tstCPStack,sizeof(struct tstCPStack_t),OTHER_SPACE);
+  if (asrtBuff->Buff)
+    mem_dealloc(asrtBuff->Buff,asrtBuff->Buff_size,ASSERT_SPACE);
   mem_dealloc(asrtBuff,sizeof(struct asrtBuff_t),OTHER_SPACE);
+  XSB_StrDestroy(last_answer);
   mem_dealloc(last_answer,sizeof(VarString),OTHER_SPACE);
+  /* lazily allocated per-thread scratch buffers: cycle_trail (is_cyclic),
+     strbuff (GetToken), opstk/funstk (read_canonical_term) */
+  if (cycle_trail)
+    mem_dealloc(cycle_trail,cycle_trail_size*sizeof(Cycle_Trail_Frame),OTHER_SPACE);
+  if (eval_stk)
+    mem_dealloc(eval_stk,eval_stk_size*sizeof(FltInt),OTHER_SPACE);
+  eval_stk = NULL; eval_stk_size = 0; eval_stk_toprec = 0;
+  if (done_tif_stack)
+    mem_dealloc(done_tif_stack,done_tif_stack_size*sizeof(TIFptr *),TABLE_SPACE);
+  if (trans_abol_answer_stack)
+    mem_dealloc(trans_abol_answer_stack,
+                trans_abol_answer_stack_size*sizeof(*trans_abol_answer_stack),TABLE_SPACE);
+  if (trans_abol_answer_array)
+    mem_dealloc(trans_abol_answer_array,
+                trans_abol_answer_array_size*sizeof(*trans_abol_answer_array),TABLE_SPACE);
+  if (ta_done_subgoal_stack)
+    mem_dealloc(ta_done_subgoal_stack,
+                ta_done_subgoal_stack_size*sizeof(*ta_done_subgoal_stack),TABLE_SPACE);
+  trans_abol_answer_stack = NULL;
+  trans_abol_answer_stack_top = trans_abol_answer_stack_size = 0;
+  trans_abol_answer_array = NULL;
+  trans_abol_answer_array_top = trans_abol_answer_array_size = 0;
+  ta_done_subgoal_stack = NULL;
+  ta_done_subgoal_stack_top = ta_done_subgoal_stack_size = 0;
+  if (strbuff)
+    mem_dealloc(strbuff,strbuff_len,OTHER_SPACE);
+  if (opstk)
+    mem_dealloc(opstk,opstk_size*sizeof(struct opstktype),READ_CAN_SPACE);
+  if (funstk)
+    mem_dealloc(funstk,funstk_size*sizeof(struct funstktype),READ_CAN_SPACE);
+  cycle_trail = NULL; cycle_trail_size = 0;
+  strbuff = NULL; strbuff_len = 0;
+  opstk = NULL; opstk_size = 0;
+  funstk = NULL; funstk_size = 0;
 
   XSB_StrDestroy(tsgLBuff1);
   XSB_StrDestroy(tsgLBuff2);
@@ -1320,8 +1396,18 @@ void cleanup_thread_structures(CTXTdecl)
   mem_dealloc(tsgSBuff1,sizeof(VarString),OTHER_SPACE);
   mem_dealloc(tsgSBuff2,sizeof(VarString),OTHER_SPACE);
 
+  mem_dealloc(itrie_array,(max_interned_tries_glc+1)*sizeof(*itrie_array),TABLE_SPACE);
   free_trie_aux_areas(CTXT) ;
+  tstFreeDynStacks(CTXT);
+  if (sched_heap)
+    mem_dealloc(sched_heap,sched_heap_size*sizeof(CPtr),OTHER_SPACE);
 
+  /* release the block chains of the private assertion structure managers:
+     the table managers' chains are released by
+     release_private_tabling_resources() before this cleanup */
+  SM_ReleaseResources(*private_smAssertBTN);
+  TrieHT_FreeAllocatedBuckets(*private_smAssertBTHT);
+  SM_ReleaseResources(*private_smAssertBTHT);
   pthread_mutex_destroy(&private_smAssertBTN->sm_lock);
   mem_dealloc(private_smAssertBTN,sizeof(struct Structure_Manager),
 	      MT_PRIVATE_SPACE);
@@ -1333,6 +1419,10 @@ void cleanup_thread_structures(CTXTdecl)
 	      MT_PRIVATE_SPACE);
   pthread_mutex_destroy(&private_smTableBTHT->sm_lock);
   mem_dealloc(private_smTableBTHT,sizeof(struct Structure_Manager),
+	      MT_PRIVATE_SPACE);
+  SM_ReleaseResources(*private_smTableBTHTArray);
+  pthread_mutex_destroy(&private_smTableBTHTArray->sm_lock);
+  mem_dealloc(private_smTableBTHTArray,sizeof(struct Structure_Manager),
 	      MT_PRIVATE_SPACE);
   pthread_mutex_destroy(&private_smTSTN->sm_lock);
   mem_dealloc(private_smTSTN,sizeof(struct Structure_Manager),
@@ -1355,17 +1445,36 @@ void cleanup_thread_structures(CTXTdecl)
   pthread_mutex_destroy(&private_smALN->sm_lock);
   mem_dealloc(private_smALN,sizeof(struct Structure_Manager),
 	      MT_PRIVATE_SPACE); 
-  forest_log_buffer_1 = &fl_buffer_1;
-  forest_log_buffer_2 = &fl_buffer_2;
-  forest_log_buffer_3 = &fl_buffer_3;
-
-  forest_log_buffer_1->fl_buffer = (char *) mem_alloc(MAXTERMBUFSIZE, BUFF_SPACE);
-  //  forest_log_buffer_1->fl_size = MAXTERMBUFSIZE;
-  forest_log_buffer_1->fl_size = MAXTERMBUFSIZE;
-  forest_log_buffer_2->fl_buffer = (char *) mem_alloc(MAXTERMBUFSIZE, BUFF_SPACE);
-  forest_log_buffer_2->fl_size = MAXTERMBUFSIZE;
-  forest_log_buffer_3->fl_buffer = (char *) mem_alloc(MAXTERMBUFSIZE, BUFF_SPACE);
-  forest_log_buffer_3->fl_size = MAXTERMBUFSIZE;
+  pthread_mutex_destroy(&private_smASI->sm_lock);
+  mem_dealloc(private_smASI,sizeof(struct Structure_Manager),
+	      MT_PRIVATE_SPACE);
+  SM_ReleaseResources(*private_smDelCF);
+  pthread_mutex_destroy(&private_smDelCF->sm_lock);
+  mem_dealloc(private_smDelCF,sizeof(struct Structure_Manager),
+	      MT_PRIVATE_SPACE);
+  SM_ReleaseResources(*private_smCallNode);
+  pthread_mutex_destroy(&private_smCallNode->sm_lock);
+  mem_dealloc(private_smCallNode,sizeof(struct Structure_Manager),
+	      MT_PRIVATE_SPACE);
+  SM_ReleaseResources(*private_smCallList);
+  pthread_mutex_destroy(&private_smCallList->sm_lock);
+  mem_dealloc(private_smCallList,sizeof(struct Structure_Manager),
+	      MT_PRIVATE_SPACE);
+  SM_ReleaseResources(*private_smCall2List);
+  pthread_mutex_destroy(&private_smCall2List->sm_lock);
+  mem_dealloc(private_smCall2List,sizeof(struct Structure_Manager),
+	      MT_PRIVATE_SPACE);
+  SM_ReleaseResources(*private_smOutEdge);
+  pthread_mutex_destroy(&private_smOutEdge->sm_lock);
+  mem_dealloc(private_smOutEdge,sizeof(struct Structure_Manager),
+	      MT_PRIVATE_SPACE);
+  SM_ReleaseResources(*private_smKey);
+  pthread_mutex_destroy(&private_smKey->sm_lock);
+  mem_dealloc(private_smKey,sizeof(struct Structure_Manager),
+	      MT_PRIVATE_SPACE);
+  mem_dealloc(forest_log_buffer_1->fl_buffer,forest_log_buffer_1->fl_size,BUFF_SPACE);
+  mem_dealloc(forest_log_buffer_2->fl_buffer,forest_log_buffer_2->fl_size,BUFF_SPACE);
+  mem_dealloc(forest_log_buffer_3->fl_buffer,forest_log_buffer_3->fl_size,BUFF_SPACE);
 }
 #endif /* MULTI_THREAD */
 
@@ -1418,14 +1527,14 @@ void init_machine(CTXTdeclc int glsize, int tcpsize,
     xsb_initialization_exit("Not enough core for the PDL Stack!");
   pdl.high = pdl.low + pdl.init_size * K;
   pdl.size = pdl.init_size;
-  pspace_tot_gl = pspace_tot_gl + pdl.init_size*K;
+  mem_space_adjust(0, pdl.init_size*K, -1);
 
   glstack.low = (byte *)malloc(glstack.init_size * K);
   if (!glstack.low)
     xsb_initialization_exit("Not enough core for the Global and Local Stacks!");
   glstack.high = glstack.low + glstack.init_size * K;
   glstack.size = glstack.init_size;
-  pspace_tot_gl = pspace_tot_gl + glstack.init_size*K;
+  mem_space_adjust(0, glstack.init_size*K, -1);
 
 #if defined(GENERAL_TAGGING)
   extend_enc_dec_as_nec(glstack.low,glstack.high);
@@ -1433,12 +1542,18 @@ void init_machine(CTXTdeclc int glsize, int tcpsize,
 
   initialize_glstack((CPtr) glstack.low, ((CPtr)glstack.high) - 1);
 
+  /* The interrupt chain root cells live outside the glstack (see
+     context.h); initialize them to free, i.e. pointing at themselves. */
+  int_head = (Cell)int_head_addr;
+  int_tail = (Cell)int_tail_addr;
+  int_chain_chained = 0;
+
   tcpstack.low = (byte *)malloc(tcpstack.init_size * K);
   if (!tcpstack.low)
     xsb_initialization_exit("Not enough core for the Trail and Choice Point Stack!");
   tcpstack.high = tcpstack.low + tcpstack.init_size * K;
   tcpstack.size = tcpstack.init_size;
-  pspace_tot_gl = pspace_tot_gl + tcpstack.init_size*K;
+  mem_space_adjust(0, tcpstack.init_size*K, -1);
 #if defined(GENERAL_TAGGING)
   extend_enc_dec_as_nec(tcpstack.low,tcpstack.high);
 #endif
@@ -1448,7 +1563,7 @@ void init_machine(CTXTdeclc int glsize, int tcpsize,
     xsb_initialization_exit("Not enough core for the Completion Stack!");
   complstack.high = complstack.low + complstack.init_size * K;
   complstack.size = complstack.init_size;
-  pspace_tot_gl = pspace_tot_gl + complstack.init_size;
+  mem_space_adjust(0, complstack.init_size*K, -1);
 
   /* -------------------------------------------------------------------
      So, the layout of the memory looks as follows:
@@ -1717,12 +1832,19 @@ void init_symbols(CTXTdecl)
   pthread_attr_setscope(&detached_attr_gl,PTHREAD_SCOPE_SYSTEM);
 
   /* set minimal stack size to a reasonable value */
-  pthread_attr_setstacksize(&detached_attr_gl,512*K*ZOOM_FACTOR);
+#ifndef XSB_NATIVE_STACK_KB
+#define XSB_NATIVE_STACK_KB (512*ZOOM_FACTOR)
+#endif
+  status = pthread_attr_setstacksize(&detached_attr_gl,XSB_NATIVE_STACK_KB*K);
+  if (status != 0)
+    xsb_initialization_exit("Cannot set detached worker native stack size");
   status = pthread_attr_init(&normal_attr_gl);
   if (status != 0) 
     xsb_initialization_exit("Cannot init pthread attr during system initialization");
   /* set minimal stack size to a reasonable value */
-  status = pthread_attr_setstacksize(&normal_attr_gl,512*K*ZOOM_FACTOR);
+  status = pthread_attr_setstacksize(&normal_attr_gl,XSB_NATIVE_STACK_KB*K);
+  if (status != 0)
+    xsb_initialization_exit("Cannot set worker native stack size");
 #ifdef DEBUG
   if (status != 0) 
   {

@@ -131,6 +131,7 @@ unmarking marked strings.
 
 #include <string.h>
 #include <stdlib.h>
+#include <stddef.h>
 #include <sys/stat.h>
 
 /* Take care of the time.h business */
@@ -439,8 +440,8 @@ xsbBool glstack_realloc(CTXTdeclc size_t new_size, int arity)
   CPtr   new_heap_bot=NULL ;       /* bottom of new Global Stack area */
   CPtr   new_ls_bot ;         /* bottom of new Local Stack area */
 
-  size_t heap_offset ;        /* offsets between the old and new */
-  size_t local_offset ;       /* stack bottoms, measured in Cells */
+  ptrdiff_t heap_offset ;     /* offsets between the old and new */
+  ptrdiff_t local_offset ;    /* stack bottoms, measured in Cells; may be negative */
 
   CPtr   *cell_ptr ;
   Cell   cell_val ;
@@ -501,14 +502,18 @@ xsbBool glstack_realloc(CTXTdeclc size_t new_size, int arity)
       new_size = glstack.size + (new_size-glstack.size)/2;
       //      printf("ulimit problem for gl; trying new_size %ld (user limit = %ld)\n",new_size,flags[MAX_MEMORY]);
     }
-    if (new_size - glstack.size < MIN_GL_STACK_INCREMENT(glstack.size)) {
+    if (new_size - glstack.size < MIN_GL_STACK_INCREMENT(glstack.size) &&
+        STACK_USER_MEMORY_LIMIT_OVERFLOW(glstack.size, new_size)) {
       //      return 1;  /* return an error output -- will be picked up later */
       GL_HANDLE_USER_MEMORY_LIMIT_OVERFLOW(GL_SPACE,"heap_expansion");
     }
+    /* The limit handler can change the requested capacity. */
+    new_size_in_bytes = new_size*K;
+    new_size_in_cells = new_size_in_bytes/sizeof(Cell);
     new_heap_bot = (CPtr)realloc(heap_bot, new_size_in_bytes);
     if (new_heap_bot == NULL) {
       //      if (2*glstack.size == new_size) { /* if trying to double, try backing off, may not help */
-	size_t increment = new_size;
+	size_t increment = new_size - glstack.size;
 	while (new_heap_bot == NULL && increment > MIN_GL_STACK_INCREMENT(glstack.size)) {
 	  increment = increment/2;
 	  new_size = glstack.size + increment;
@@ -580,14 +585,17 @@ xsbBool glstack_realloc(CTXTdeclc size_t new_size, int arity)
     if ((size_t) cell_val & PRE_IMAGE_MARK) {
       /* remove tag */
       cell_val = (Cell) ((Cell) cell_val & ~PRE_IMAGE_MARK);
-      /* realloc and tag */
-      realloc_ref_pre_image(cell_ptr,(CPtr)cell_val) ;
+      /* realloc and tag; the interrupt chain root cells live outside the
+         glstack and must not be adjusted */
+      if (! is_int_root_addr(cell_val))
+	realloc_ref_pre_image(cell_ptr,(CPtr)cell_val) ;
       cell_ptr--;
       /* realoc pre-image */
       reallocate_heap_or_ls_pointer(cell_ptr);
     } else
 #endif
-      realloc_ref(cell_ptr,(CPtr)cell_val) ;
+      { if (! is_int_root_addr(cell_val))
+	  realloc_ref(cell_ptr,(CPtr)cell_val) ; }
   }
 
   /* Update the CP Stack pointers */
@@ -614,7 +622,7 @@ xsbBool glstack_realloc(CTXTdeclc size_t new_size, int arity)
   /* Update the system variables */
   glstack.low = (byte *)new_heap_bot ;
   glstack.high = (byte *)(new_ls_bot + 1) ;
-  pspace_tot_gl = pspace_tot_gl + (new_size - glstack.size)*K;
+  mem_space_adjust(glstack.size*K, new_size*K, -1);
   glstack.size = new_size ;
 
   hreg = (CPtr)hreg + heap_offset ;
@@ -626,6 +634,15 @@ xsbBool glstack_realloc(CTXTdeclc size_t new_size, int arity)
 
   if (islist(delayreg))
     delayreg = (CPtr)makelist(clref_val(delayreg) + heap_offset);
+
+  /* the interrupt chain root cells live outside the glstack (see
+     context.h): their contents point into the heap and must follow the
+     relocation, like delayreg.  An empty chain leaves them free
+     (self-referencing into the CTXT): not adjusted. */
+  if (islist(int_head))
+    int_head = makelist(clref_val(int_head) + heap_offset);
+  if (islist(int_tail))
+    int_tail = makelist(clref_val(int_tail) + heap_offset);
 
   expandtime = cpu_time() - expandtime;
 

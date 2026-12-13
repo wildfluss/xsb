@@ -60,15 +60,29 @@ static void CHECK(CPtr p)
 #endif
 
 #define adapt_external_heap_pointer(P,Q,TAG) \
-    CHECK(Q);\
-    GCDBG("Adapting %p ", P); GCDBG("with %p ", Q);\
-    Q = (CPtr)((CPtr)(cell(Q))+gc_offset); \
-    if (TAG == XSB_REF || TAG == XSB_REF1) {\
-      bld_ref(P, Q); \
-    } else {\
-      cell(P) = (Cell)(enc_addr(Q) | TAG); \
-    } \
-    GCDBG("to %lx\n", cell(P))
+    do { \
+      CHECK(Q);\
+      GCDBG("Adapting %p ", P); GCDBG("with %p ", Q);\
+      Q = (CPtr)((CPtr)(cell(Q))+gc_offset); \
+      if (TAG == XSB_REF || TAG == XSB_REF1) {\
+        bld_ref(P, Q); \
+      } else {\
+        cell(P) = (Cell)(enc_addr(Q) | TAG); \
+      } \
+      GCDBG("to %lx\n", cell(P)); \
+    } while (0)
+
+/* Adapt an external pointer P to the heap cell Q only if Q's block was
+   (or just got) copied: a marked cell is copied on demand, and an already
+   copied cell holds a forwarding pointer into the temp buffer.  An unmarked
+   cell that was never copied is garbage -- adapting it would write
+   cell(Q)+gc_offset garbage into P. */
+#define adapt_if_copied(P, Q, TAG) \
+    do { \
+      if (h_marked(Q-heap_bot)) find_and_copy_block(CTXTc Q); \
+      if ((CPtr)cell(Q) >= begin_new_h && (CPtr)cell(Q) < gc_next) \
+	adapt_external_heap_pointer(P,Q,TAG); \
+    } while (0)
 
 #define copy_block(HP,NEXT) /* make sure this macro does not modify HP ! */\
     i = HP-heap_bot; \
@@ -205,7 +219,13 @@ static CPtr copy_heap(CTXTdeclc size_t marked, CPtr begin_new_h, CPtr end_new_h,
 
     printf("garbage collection: copying\n");
     gc_offset = heap_bot-begin_new_h;
-    gc_scan = gc_next = begin_new_h; 
+    gc_scan = gc_next = begin_new_h;
+
+    /* The bottom-of-heap cells (glstack.low..low+2, including the
+       globalvar cell at glstack.low+2) are accessed by fixed address, so
+       copy their block first: it lands at the start of the temp buffer and
+       returns to heap_bot after the memcpy, keeping the cells in place. */
+    if (h_marked(0)) find_and_copy_block(CTXTc (CPtr)glstack.low);
 
     xsb_dbgmsg((LOG_GC, 
 	       "New heap space between %p and %p", begin_new_h,end_new_h));
@@ -228,15 +248,17 @@ static CPtr copy_heap(CTXTdeclc size_t marked, CPtr begin_new_h, CPtr end_new_h,
 #endif
 	q = hp_pointer_from_cell(CTXTc contents,&tag) ;
 	if (!q) continue ;
-	if (h_marked(q-heap_bot)) 
-	  find_and_copy_block(CTXTc q); 
-	adapt_external_heap_pointer(p,q,tag);
+	adapt_if_copied(p, q, tag);
 	}
 #ifdef PRE_IMAGE_TRAIL
-      /* re-tag pre image cells in trail */
-      if (tr_pre_marked(p-tr_bot)) {
-	*p = *p | PRE_IMAGE_MARK;
-	tr_clear_pre_mark(p-tr_bot);
+      /* re-tag pre image cells in trail (marking cleared the bit from
+	 the cell and recorded it in the trail marks array; restore it
+	 after the addresses have been adapted, as in slide_heap) */
+      for (p = tr_bot; p <= tr_top ; p++ ) {
+	if (tr_pre_marked(p-tr_bot)) {
+	  *p = *p | PRE_IMAGE_MARK;
+	  tr_clear_pre_mark(p-tr_bot);
+	}
       }
 #endif
     }
@@ -250,8 +272,7 @@ static CPtr copy_heap(CTXTdeclc size_t marked, CPtr begin_new_h, CPtr end_new_h,
 	{ contents = cell(p) ;
 	  q = hp_pointer_from_cell(CTXTc contents,&tag) ;
 	  if (!q) continue ;
-	  if (h_marked(q-heap_bot)) { find_and_copy_block(CTXTc q); }
-	  adapt_external_heap_pointer(p,q,tag);
+	  adapt_if_copied(p, q, tag);
 	}
     }
 
@@ -266,9 +287,24 @@ static CPtr copy_heap(CTXTdeclc size_t marked, CPtr begin_new_h, CPtr end_new_h,
 	  contents = cell(p) ;
 	  q = hp_pointer_from_cell(CTXTc contents,&tag) ;
 	  if (!q) continue ;
-	  if (h_marked(q-heap_bot)) { find_and_copy_block(CTXTc q); }
-	  adapt_external_heap_pointer(p,q,tag);
+	  adapt_if_copied(p, q, tag);
 	}
+    }
+
+    /* the interrupt chain root cells live outside the glstack (see
+       context.h): adapt their contents like any external pointer.  An
+       empty chain leaves them free (self-referencing into the CTXT): the
+       adaptation is skipped by hp_pointer_from_cell returning NULL... the
+       self-reference is a REF into the CTXT, not the heap, so q is NULL. */
+    { CPtr p;
+      p = int_head_addr;
+      contents = cell(p) ;
+      q = hp_pointer_from_cell(CTXTc contents,&tag) ;
+      if (q) adapt_if_copied(p, q, tag);
+      p = int_tail_addr;
+      contents = cell(p) ;
+      q = hp_pointer_from_cell(CTXTc contents,&tag) ;
+      if (q) adapt_if_copied(p, q, tag);
     }
 
     /* now do the argument registers */
@@ -278,8 +314,7 @@ static CPtr copy_heap(CTXTdeclc size_t marked, CPtr begin_new_h, CPtr end_new_h,
         { contents = cell(p) ;
           q = hp_pointer_from_cell(CTXTc contents,&tag) ;
           if (!q) continue ;
-          if (h_marked(q-heap_bot)) { find_and_copy_block(CTXTc q); }
-          adapt_external_heap_pointer(p,q,tag);
+          adapt_if_copied(p, q, tag);
         }
     }
 
@@ -296,8 +331,7 @@ static CPtr copy_heap(CTXTdeclc size_t marked, CPtr begin_new_h, CPtr end_new_h,
 	    xsb_dbgmsg((LOG_GC, "non null delayreg points not in heap"));
           else
 	    {
-	      if (h_marked(q-heap_bot)) { find_and_copy_block(CTXTc q); }
-	      adapt_external_heap_pointer(p,q,tag);
+	      adapt_if_copied(p, q, tag);
 	    }
         }
     }
@@ -306,13 +340,11 @@ static CPtr copy_heap(CTXTdeclc size_t marked, CPtr begin_new_h, CPtr end_new_h,
 
     if (trieinstr_unif_stk && (trieinstr_unif_stkptr >= trieinstr_unif_stk))
       { CPtr p;
-	printf("gc_copy: trieinstr_unif_stk adjust\n");
 	for (p = trieinstr_unif_stk; p <= trieinstr_unif_stkptr; p++)
 	  { contents = cell(p) ;
 	    q = hp_pointer_from_cell(CTXTc contents,&tag) ;
 	    if (!q) continue ;
-	    if (h_marked(q-heap_bot)) { find_and_copy_block(CTXTc q); }
-	    adapt_external_heap_pointer(p,q,tag);
+	    adapt_if_copied(p, q, tag);
 	  }
       }
 

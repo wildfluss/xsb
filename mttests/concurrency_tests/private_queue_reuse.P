@@ -1,0 +1,178 @@
+:- compiler_options([xpp_on]).
+#include "thread_defs_xsb.h"
+
+/* Private-queue lifetime across thread-slot reclamation.  A waiter parked
+ * in wait_on_queue must update only the incarnation it registered on: the
+ * slot may be retired, joined and reused (distinct full incarnation, same
+ * slot) before the waiter resumes.  The resumed waiter must then fail with
+ * an existence error naming the OLD queue/thread id, never enqueue into or
+ * decrement the replacement, and the replacement must keep sending,
+ * receiving and retiring.  Audit gates (XSB_QUEUE_AUDIT builds only) force
+ * the boundary; no timing delay is used.  Phase 4 observes wait
+ * registration, phase 5 pauses the woken waiter before it reacquires
+ * mq_mutex. */
+
+test :-
+    stale_send_case,
+    stale_receive_case,
+    stale_signal_case,
+    interrupted_stale_send_case,
+    writeln(private_queue_reuse_ok).
+
+test_long :- repeat_test(5,private_queue_reuse:stale_send_case),
+             writeln(private_queue_reuse_long_ok).
+
+gate(Action,Queue,Phase) :-
+    thread_request(XSB_QUEUE_AUDIT_REQUEST,Action,Queue,Phase,_,_,_,_,_).
+
+interrupt(Id) :-
+    thread_request(XSB_THREAD_INTERRUPT,Id,_,_,_,_,_,_,_).
+
+/* Set the queue capacity only after the coordination queue exists, so the
+ * public queue stays unbounded and only private queues are capacity one. */
+with_capacity_one(Goal) :-
+    xsb_flag(max_queue_terms,Old),
+    set_xsb_flag(max_queue_terms,1),
+    call_cleanup(once(call(Goal)), set_xsb_flag(max_queue_terms,Old)).
+
+target(Q) :- thread_get_message(Q,finish).
+
+/* The replacement receives on its own inbox after the coordination
+ * message, then reports back and retires. */
+replacement_target(Q) :-
+    thread_get_message(Q,finish),
+    thread_request(XSB_THREAD_SELF,Tid,_,_,_,_,_,_,_),
+    thread_get_message(Tid,ping),
+    thread_send_message(Q,replacement_done).
+
+slot_reused(Old,New) :-
+    must(( Old mod 1048576 =:= New mod 1048576, Old =\= New )).
+
+/* --- stale send into a reclaimed private inbox ------------------------- */
+
+stale_send_case :-
+    message_queue_create(Q),
+    call_cleanup(with_capacity_one(stale_send(Q)), safe_destroy_queue(Q)).
+
+stale_send(Q) :-
+    thread_create(private_queue_reuse:target(Q),Old),
+    thread_send_message(Old,fill),
+    gate(1,Old,4),
+    thread_create(private_queue_reuse:sender(Q,Old),Sender),
+    gate(2,0,0),
+    gate(1,Old,5),
+    thread_send_message(Q,finish),
+    gate(2,0,0),
+    thread_join(Old,true),
+    thread_create(private_queue_reuse:replacement_target(Q),New),
+    gate(0,0,0),
+    thread_join(Sender,true),
+    thread_get_message(Q,outcome(Outcome)),
+    ( thread_peek_message(New,stale_payload) -> Delivered = yes ; Delivered = no ),
+    thread_send_message(New,ping),
+    thread_send_message(Q,finish),
+    thread_join(New,true),
+    thread_get_message(Q,replacement_done),
+    gate(0,0,0),
+    slot_reused(Old,New),
+    must(( Outcome = error(error(existence_error('message queue',Old),_)),
+           Delivered == no )).
+
+sender(Q,Old) :-
+    catch((thread_send_message(Old,stale_payload),Outcome=sent),
+          Error, Outcome=error(Error)),
+    thread_send_message(Q,outcome(Outcome)).
+
+/* --- stale receive on a reclaimed private inbox ------------------------ */
+
+stale_receive_case :-
+    message_queue_create(Q),
+    call_cleanup(with_capacity_one(stale_receive(Q)), safe_destroy_queue(Q)).
+
+stale_receive(Q) :-
+    thread_create(private_queue_reuse:target(Q),Old),
+    gate(1,Old,4),
+    thread_create(private_queue_reuse:receiver(Q,Old),Rcv),
+    gate(2,0,0),
+    gate(1,Old,5),
+    thread_send_message(Q,finish),
+    gate(2,0,0),
+    thread_join(Old,true),
+    thread_create(private_queue_reuse:target(Q),New),
+    gate(0,0,0),
+    thread_join(Rcv,true),
+    thread_get_message(Q,outcome(Outcome)),
+    thread_send_message(Q,finish),
+    thread_join(New,true),
+    gate(0,0,0),
+    slot_reused(Old,New),
+    must(Outcome = error(error(existence_error('message queue',Old),_))).
+
+receiver(Q,Old) :-
+    catch((thread_get_message(Old,ping),Outcome=got),
+          Error, Outcome=error(Error)),
+    thread_send_message(Q,outcome(Outcome)).
+
+/* --- stale signal sender parked on a reclaimed signal queue ------------ */
+
+stale_signal_case :-
+    message_queue_create(Q),
+    call_cleanup(with_capacity_one(stale_signal(Q)), safe_destroy_queue(Q)).
+
+stale_signal(Q) :-
+    thread_create(private_queue_reuse:target(Q),Old),
+    xsb_flag(max_threads,Max), SigQ is Old + Max,
+    /* Occupy the capacity-one signal queue without publishing an interrupt,
+       so the target blocked on the coordination queue cannot drain it. */
+    thread_send_message(SigQ,fill),
+    gate(1,SigQ,4),
+    thread_create(private_queue_reuse:signaler(Q,Old),Signaler),
+    gate(2,0,0),
+    gate(1,SigQ,5),
+    thread_send_message(Q,finish),
+    gate(2,0,0),
+    thread_join(Old,true),
+    thread_create(private_queue_reuse:target(Q),New),
+    gate(0,0,0),
+    thread_join(Signaler,true),
+    thread_get_message(Q,outcome(Outcome)),
+    NewSigQ is New + Max,
+    ( thread_peek_message(NewSigQ,stale_signal) -> Delivered = yes ; Delivered = no ),
+    thread_send_message(Q,finish),
+    thread_join(New,true),
+    gate(0,0,0),
+    slot_reused(Old,New),
+    must(( Outcome = error(error(existence_error(thread,Old),_)),
+           Delivered == no )).
+
+signaler(Q,Old) :-
+    catch((thread_signal(Old,stale_signal),Outcome=sent),
+          Error, Outcome=error(Error)),
+    thread_send_message(Q,outcome(Outcome)).
+
+/* --- interrupted stale wait: the signaled sender retries into the error - */
+
+interrupted_stale_send_case :-
+    message_queue_create(Q),
+    call_cleanup(with_capacity_one(interrupted_stale_send(Q)), safe_destroy_queue(Q)).
+
+interrupted_stale_send(Q) :-
+    thread_create(private_queue_reuse:target(Q),Old),
+    thread_send_message(Old,fill),
+    gate(1,Old,4),
+    thread_create(private_queue_reuse:sender(Q,Old),Sender),
+    gate(2,0,0),
+    gate(1,Old,5),
+    thread_send_message(Q,finish),
+    gate(2,0,0),
+    thread_join(Old,true),
+    thread_create(private_queue_reuse:target(Q),New),
+    interrupt(Sender),
+    gate(0,0,0),
+    thread_join(Sender,true),
+    thread_get_message(Q,outcome(Outcome)),
+    thread_send_message(Q,finish),
+    thread_join(New,true),
+    gate(0,0,0),
+    slot_reused(Old,New),
+    must(Outcome = error(error(existence_error('message queue',Old),_))).

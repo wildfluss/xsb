@@ -93,6 +93,14 @@ static void unchain(CTXTdeclc CPtr hptr, CPtr destination)
 	    continue_after_this = cp_is_chained(pointsto) ;
 	    cp_set_unchained(pointsto) ;
 	    break ;
+	  case TO_INT :
+	    if (pointsto == int_head_addr)
+	      { continue_after_this = (int_chain_chained & 2) ;
+		int_chain_chained &= ~2 ; }
+	    else
+	      { continue_after_this = (int_chain_chained & 1) ;
+		int_chain_chained &= ~1 ; }
+	    break ;
 	  default :
 	    xsb_exit( "pointsto wrong space error during unchaining");
 	    break;
@@ -292,6 +300,9 @@ static CPtr slide_heap(CTXTdeclc size_t num_marked)
 #endif
 	  q = hp_pointer_from_cell(CTXTc contents,&tag) ;
 	  if (!q) continue ;
+	  /* a trail pre-image may be stale (e.g. invalidated by a heap
+	     trim/reset), so it need not point into the current heap */
+	  if (! points_into_heap(q)) continue ;
 	  if (! h_marked(q-heap_bot)) {
 	    continue ;
 	  }
@@ -310,6 +321,7 @@ static CPtr slide_heap(CTXTdeclc size_t num_marked)
 	{ contents = cell(p) ;
 	  q = hp_pointer_from_cell(CTXTc contents,&tag) ;
 	  if (!q) continue ;
+	  if (! points_into_heap(q)) continue ;
 	  if (! h_marked(q-heap_bot))
 	    { xsb_dbgmsg((LOG_DEBUG, "not marked from cp(%p)",p)); continue ; }
 	  if (h_is_chained(q)) cp_set_chained(p) ;
@@ -336,6 +348,28 @@ static CPtr slide_heap(CTXTdeclc size_t num_marked)
 	  h_set_chained(q) ;
 	  swap_with_tag(CTXTc p,q,tag) ;
 	}
+    }
+
+    /* chain the external interrupt-chain root cells: they live in the
+       thread context, outside the glstack, but their contents point into
+       the heap and must be relocated with it.  int_chain_chained records
+       (bit 2 for head, bit 1 for tail) whether the heap cell was already
+       chained, as unchain's TO_INT case expects. */
+    { CPtr roots[2] ;
+      int ri ;
+      roots[0] = int_head_addr ;
+      roots[1] = int_tail_addr ;
+      for (ri = 0 ; ri < 2 ; ri++) {
+	CPtr p = roots[ri] ;
+	contents = cell(p) ;
+	q = hp_pointer_from_cell(CTXTc contents,&tag) ;
+	if (!q) continue ;
+	if (! points_into_heap(q)) continue ;
+	if (! h_marked(q-heap_bot)) continue ;
+	if (h_is_chained(q)) int_chain_chained |= (ri == 0 ? 2 : 1) ;
+	h_set_chained(q) ;
+	swap_with_tag(CTXTc p,q,tag) ;
+      }
     }
 
     /* if (print_on_gc) print_all_stacks() ; */

@@ -67,6 +67,141 @@ DllExport int call_conv xsb_interrupt_pending(CTXTdecl) {
 #endif
 }
 
+/* External solver cleanup */
+struct xsb_native_cleanup {
+  xsb_native_cleanup_fn fn;
+  void *data;
+  struct xsb_native_cleanup *next;
+};
+#ifdef MULTI_THREAD
+#define native_cleanups th->_native_cleanups
+#define native_cleanup_running th->_native_cleanup_running
+#else
+static struct xsb_native_cleanup *native_cleanups = NULL;
+static int native_cleanup_running = 0;
+#endif
+
+#ifdef MULTI_THREAD
+/* A retiring worker can transfer registrations to the main thread. Drop the
+   registry lock before invoking a cleanup routine, which may take its own locks. */
+static pthread_mutex_t native_cleanup_mut = PTHREAD_MUTEX_INITIALIZER;
+#define NATIVE_CLEANUP_LOCK pthread_mutex_lock(&native_cleanup_mut)
+#define NATIVE_CLEANUP_UNLOCK pthread_mutex_unlock(&native_cleanup_mut)
+#else
+#define NATIVE_CLEANUP_LOCK
+#define NATIVE_CLEANUP_UNLOCK
+#endif
+
+#ifdef MULTI_THREAD
+static int register_native_cleanup_on(th_context *owner,
+				      xsb_native_cleanup_fn fn, void *data) {
+  struct xsb_native_cleanup *entry;
+  if (!fn) return -1;
+  if (owner->_native_cleanup_running) return 1;
+  for (entry = owner->_native_cleanups; entry; entry = entry->next)
+    if (entry->fn == fn && entry->data == data) return 0;
+  entry = (struct xsb_native_cleanup *)malloc(sizeof *entry);
+  if (!entry) return -1;
+  entry->fn = fn; entry->data = data; entry->next = owner->_native_cleanups;
+  owner->_native_cleanups = entry;
+  return 0;
+}
+#endif
+
+DllExport int call_conv xsb_register_native_cleanup(CTXTdeclc xsb_native_cleanup_fn fn, void *data) {
+#ifdef MULTI_THREAD
+  int rc;
+  NATIVE_CLEANUP_LOCK;
+  rc = register_native_cleanup_on(th, fn, data);
+  NATIVE_CLEANUP_UNLOCK;
+  return rc;
+#else
+  struct xsb_native_cleanup *entry;
+  if (!fn) return -1;
+  if (native_cleanup_running) return 1;
+  for (entry = native_cleanups; entry; entry = entry->next)
+    if (entry->fn == fn && entry->data == data) return 0;
+  entry = (struct xsb_native_cleanup *)malloc(sizeof *entry);
+  if (!entry) return -1;
+  entry->fn = fn; entry->data = data; entry->next = native_cleanups;
+  native_cleanups = entry;
+  return 0;
+#endif
+}
+
+DllExport int call_conv xsb_unregister_native_cleanup(CTXTdeclc xsb_native_cleanup_fn fn, void *data) {
+  struct xsb_native_cleanup **slot = &native_cleanups;
+  if (!fn) return -1;
+  NATIVE_CLEANUP_LOCK;
+  if (native_cleanup_running) {
+    NATIVE_CLEANUP_UNLOCK;
+    return 1;
+  }
+  while (*slot) {
+    struct xsb_native_cleanup *entry = *slot;
+    if (entry->fn == fn && entry->data == data) {
+      *slot = entry->next;
+      free(entry);
+      break;
+    }
+    slot = &entry->next;
+  }
+  NATIVE_CLEANUP_UNLOCK;
+  return 0;
+}
+
+DllExport int call_conv xsb_run_native_cleanups(CTXTdecl) {
+  struct xsb_native_cleanup **slot = &native_cleanups;
+  int pending;
+  NATIVE_CLEANUP_LOCK;
+  if (native_cleanup_running) {
+    NATIVE_CLEANUP_UNLOCK;
+    return 1;
+  }
+  native_cleanup_running = 1;
+  while (*slot) {
+    struct xsb_native_cleanup *entry = *slot;
+    int result;
+    NATIVE_CLEANUP_UNLOCK;
+    result = entry->fn(entry->data);
+    NATIVE_CLEANUP_LOCK;
+    /* A retiring worker can prepend registrations during the call. Leave
+       those for the next pass. This entry remains linked until we return. */
+    while (*slot != entry) slot = &(*slot)->next;
+    if (result == 0) {
+      *slot = entry->next;
+      free(entry);
+    } else {
+      slot = &entry->next;
+    }
+  }
+  native_cleanup_running = 0;
+  pending = native_cleanups != NULL;
+  NATIVE_CLEANUP_UNLOCK;
+  return pending;
+}
+
+#ifdef MULTI_THREAD
+/* Called by the retiring worker after its last cleanup pass. */
+DllExport int call_conv xsb_transfer_native_cleanups(th_context *from, th_context *to) {
+  struct xsb_native_cleanup *entry, *match;
+  NATIVE_CLEANUP_LOCK;
+  while ((entry = from->_native_cleanups) != NULL) {
+    from->_native_cleanups = entry->next;
+    for (match = to->_native_cleanups; match; match = match->next)
+      if (match->fn == entry->fn && match->data == entry->data) break;
+    if (match) {
+      free(entry);
+    } else {
+      entry->next = to->_native_cleanups;
+      to->_native_cleanups = entry;
+    }
+  }
+  NATIVE_CLEANUP_UNLOCK;
+  return 0;
+}
+#endif
+
 #ifdef WIN_NT
 #ifndef fileno
 #define fileno     _fileno
@@ -1519,7 +1654,7 @@ DllExport int call_conv xsb_init(int argc, char *argv[])
 
 DllExport int call_conv xsb_init_string(char *cmdline_param) {
   int i = 0, argc = 0;
-  char **argv, delim;
+  char *argv[20], delim;
   char cmdline[2*MAXPATHLEN+1];
 #ifdef MULTI_THREAD
   init_system_mutexes();
@@ -1541,7 +1676,7 @@ DllExport int call_conv xsb_init_string(char *cmdline_param) {
 	  }
 	}
     strncpy(cmdline, cmdline_param, 2*MAXPATHLEN - 1);
-    argv = (char **) mem_alloc(20*sizeof(char *),OTHER_SPACE);  /* count space even if never released */
+    /* The parsed arguments borrow cmdline and are needed only by xsb_init. */
 
     while (cmdline[i] == ' ') i++;
     while (cmdline[i] != '\0') {
@@ -1789,18 +1924,25 @@ DllExport int call_conv xsb_command_string(CTXTdeclc char *goal)
 DllExport int call_conv xsb_kill_thread(CTXTdecl)
 {
 #ifdef MULTI_THREAD
-  // Make sure that we have thread_exit/1 available to us...
-  if (XSB_SUCCESS == xsb_command_string(CTXTc "import thread_exit/1 from thread."))
-	{
-		c2p_functor(CTXTc "thread_exit", 1, reg_term(CTXTc 1));
-		c2p_int(CTXTc 0, p2p_arg(reg_term(CTXTc 1),1));
-		if (XSB_ERROR == xsb_query(CTXT))
-			printf("### xsb_kill_thread Error r: %s/%s ###\n",xsb_get_error_type(CTXT),xsb_get_error_message(CTXT));
+  int rc;
 
-		mem_dealloc(th,sizeof(th_context),THREAD_SPACE);
- 	}
-	else
-		printf("### xsb_kill_thread import thread_exit error: %s/%s ###\n",xsb_get_error_type(CTXT),xsb_get_error_message(CTXT));
+  /* Do not implement shutdown by throwing thread_exit/1 through the normal
+   * query interface.  That reports the control exception as an API error and
+   * can free the context while its worker is still running.  The internal
+   * exit request performs the worker-side cleanup and signals this caller. */
+  LOCK_XSB_QUERY;
+  LOCK_XSB_SYNCH;
+  reset_ccall_error(CTXT);
+  c2p_string(CTXTc "thread:internal_thread_exit(0).", reg_term(CTXTc 1));
+  c2p_int(CTXTc 2, reg_term(CTXTc 3));
+  EXECUTE_XSB;
+  UNLOCK_XSB_SYNCH;
+  UNLOCK_XSB_QUERY;
+
+  rc = xsb_ccall_thread_reclaim(th);
+  if (rc != 0)
+    return XSB_ERROR;
+  return XSB_SUCCESS;
 #endif
 
 	xsb(CTXTc XSB_SHUTDOWN, 0, 0);
@@ -2119,6 +2261,10 @@ DllExport int call_conv xsb_close(CTXTdecl)
 {
   //  updateWarningStart();
   if (xsb_initted_gl) {
+    if (xsb_run_native_cleanups(CTXT) != 0) {
+      create_ccall_error(CTXTc "resource_error", "Native resource cleanup is still pending. Retry cleanup before closing XSB.");
+      return XSB_ERROR;
+    }
 #ifdef MULTI_THREAD
   if (!xsb_inquery) {
     LOCK_XSB_QUERY;

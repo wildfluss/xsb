@@ -210,9 +210,22 @@ extern "C" {
 /*======================================================================*/
 DllExport extern void reset_ccall_error(CTXTdecl);
 
+/* Engine-owned native resources, registered before creating the resource.
+ * Call from the thread that owns the context. The function and data must remain
+ * valid until unregister or successful cleanup. The function returns zero when
+ * complete, nonzero to retain registration for retry. It must not call Prolog,
+ * throw, longjmp, or mutate registrations; cleanup runs without an XSB stack
+ * allocation and must return normally. Registration is idempotent by (fn,data).
+ * Return: 0 success, 1 cleanup pending/reentrant call, -1 invalid input or OOM.
+ * No cleanup registry allocation occurs while running or unregistering cleanup routines.
+ * XSB runs these routines on worker exit, normal halt and xsb_close.
+ */
+typedef int (*xsb_native_cleanup_fn)(void *data);
+DllExport extern int call_conv xsb_register_native_cleanup(CTXTdeclc xsb_native_cleanup_fn fn, void *data);
+DllExport extern int call_conv xsb_unregister_native_cleanup(CTXTdeclc xsb_native_cleanup_fn fn, void *data);
+DllExport extern int call_conv xsb_run_native_cleanups(CTXTdecl);
 #ifdef MULTI_THREAD
-/* Hand a retiring engine's still-pending native cleanups to another engine
-   (the main engine), preserving fn+data ownership; returns the number left. */
+/* Move a retiring worker's pending registrations to the main thread for retry. */
 DllExport extern int call_conv xsb_transfer_native_cleanups(th_context *from, th_context *to);
 #endif
 

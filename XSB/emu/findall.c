@@ -265,7 +265,7 @@ void findall_clean(CTXTdecl)
 
 /* clean up ALL memory used by findall */
 void findall_clean_all(CTXTdecl) {
-  return;
+  if (!findall_solutions) return;
   findall_clean(CTXT);
   mem_dealloc(findall_solutions,MAX_FINDALLS*sizeof(findall_solution_list),FINDALL_SPACE);
   findall_solutions = NULL;

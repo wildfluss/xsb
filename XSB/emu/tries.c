@@ -307,6 +307,7 @@ void init_trie_aux_areas(CTXTdecl)
   current_num_trievars = DEFAULT_NUM_TRIEVARS;
   VarEnumerator = (Cell *) mem_alloc(sizeof(Cell)*DEFAULT_NUM_TRIEVARS,TABLE_SPACE);
   VarEnumerator_trail = (CPtr *) mem_alloc(sizeof(CPtr)*DEFAULT_NUM_TRIEVARS,TABLE_SPACE);
+  VarEnumerator_trail_top = VarEnumerator_trail - 1;
   for (i = 0; i < DEFAULT_NUM_TRIEVARS; i++)
     VarEnumerator[i] = (Cell) & (VarEnumerator[i]);
   trieinstr_vars = (CPtr *) mem_alloc(sizeof(CPtr)*DEFAULT_NUM_TRIEVARS,TABLE_SPACE);
@@ -314,12 +315,18 @@ void init_trie_aux_areas(CTXTdecl)
 
 void free_trie_aux_areas(CTXTdecl)
 {
-  mem_dealloc(term_stack,term_stacksize,TABLE_SPACE); term_stack = NULL;
-  mem_dealloc(term_mod_stack,term_stacksize,TABLE_SPACE); term_mod_stack = NULL;
-  mem_dealloc(var_addr,var_addr_arraysz,TABLE_SPACE); var_addr = NULL;
-  mem_dealloc(var_addr_accum,var_addr_accum_arraysz,TABLE_SPACE); var_addr_accum = NULL;
-  mem_dealloc(Addr_Stack,addr_stack_size,TABLE_SPACE); Addr_Stack = NULL;
-  mem_dealloc(trieinstr_unif_stk,trieinstr_unif_stk_size,TABLE_SPACE); trieinstr_unif_stk = NULL;
+  mem_dealloc(term_stack,term_stacksize*sizeof(*term_stack),TABLE_SPACE); term_stack = NULL;
+  mem_dealloc(term_mod_stack,term_stacksize*sizeof(*term_mod_stack),TABLE_SPACE); term_mod_stack = NULL;
+  mem_dealloc(var_addr,var_addr_arraysz*sizeof(*var_addr),TABLE_SPACE); var_addr = NULL;
+  mem_dealloc(var_addr_accum,var_addr_accum_arraysz*sizeof(*var_addr_accum),TABLE_SPACE); var_addr_accum = NULL;
+  mem_dealloc(Addr_Stack,addr_stack_size*sizeof(*Addr_Stack),TABLE_SPACE); Addr_Stack = NULL;
+  mem_dealloc(trieinstr_unif_stk,trieinstr_unif_stk_size*sizeof(*trieinstr_unif_stk),TABLE_SPACE); trieinstr_unif_stk = NULL;
+#if defined(BOUNDED_RATIONALITY)
+  mem_dealloc(depth_stack,depth_stacksize*sizeof(*depth_stack),TABLE_SPACE);
+#endif
+  mem_dealloc(VarEnumerator,current_num_trievars*sizeof(*VarEnumerator),TABLE_SPACE);
+  mem_dealloc(VarEnumerator_trail,current_num_trievars*sizeof(*VarEnumerator_trail),TABLE_SPACE);
+  mem_dealloc(trieinstr_vars,current_num_trievars*sizeof(*trieinstr_vars),TABLE_SPACE);
 }
 
 /*-------------------------------------------------------------------------*/

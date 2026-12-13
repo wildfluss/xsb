@@ -135,11 +135,12 @@ static void init_hashtable(CTXTdeclc xsbHashTable *table)
   table->initted = TRUE;
 }
 
-void destroy_hashtable(xsbHashTable *table)
+void destroy_hash_table(xsbHashTable *table)
 {
   int i;
   xsbBucket *bucket, *next;
 
+  if (!table->initted) return;
   table->initted = FALSE;
   for (i=0; i < table->length; i++) {
     /* follow pointers and free up buckets */
@@ -152,6 +153,7 @@ void destroy_hashtable(xsbHashTable *table)
     }
   }
   mem_dealloc(table->table,table->length*table->bucket_size,HASH_SPACE);
+  table->table = NULL;
   //printf("dealloc table size: %d\n",table->length*table->bucket_size);
 
 }

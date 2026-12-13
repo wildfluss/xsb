@@ -131,20 +131,28 @@ CPtr dynpredep_to_prortb(CTXTdeclc void *pred_ep) {
    another.*/
 
 PrRef dynpredep_to_prref(CTXTdeclc void *pred_ep) {
+  PrRef prref = NULL;
+  /* A plain prref's first opcode changes when its first clause is added or
+     removed. Serialize even the dispatch/wrapper checks with those writes.
+     MUTEX_DYNAMIC is recursive: reclamation callers may already own it. */
+  SYS_MUTEX_LOCK(MUTEX_DYNAMIC);
 #ifdef MULTI_THREAD
-  if (cell_opcode((CPtr)(pred_ep)) == switchonthread) {
+  if (pred_ep && cell_opcode((CPtr)(pred_ep)) == switchonthread) {
     //    if (xsb_thread_entry > (((struct DispBlk_t **)pred_ep)[1])->MaxThread) 
     //      xsb_abort("Dynamic Dispatch block too small");
     pred_ep = (pb) (&((struct DispBlk_t **)pred_ep)[1]->Thread0)[xsb_thread_entry];
   }
-  if (!pred_ep) return NULL;
 #endif
-  if ((cell_opcode((CPtr)(pred_ep)) == tabletrysingle)||(cell_opcode((CPtr)(pred_ep)) == tabletrysinglenoanswers)) /*incremental evaluation */
+  if (pred_ep) {
+    if ((cell_opcode((CPtr)(pred_ep)) == tabletrysingle)||(cell_opcode((CPtr)(pred_ep)) == tabletrysinglenoanswers)) /*incremental evaluation */
     /* TES: In this obscure expression, pred_ep is a PrRef.  The size of a PrRef is
        6 cells, so ((CPtr *)(pred_ep))[6] simply takes the first Cell after the PrRef, 
        which is where the code starts.  I think. */
-   return (PrRef)((CPtr *)(pred_ep))[6];
-  else return pred_ep;
+      prref = (PrRef)((CPtr *)(pred_ep))[6];
+    else prref = pred_ep;
+  }
+  SYS_MUTEX_UNLOCK(MUTEX_DYNAMIC);
+  return prref;
 }
 
 /* To just print assert-generated code: 
@@ -2469,6 +2477,18 @@ DelCFptr new_DelCF_clause(PrRef pPrRef,Psc pPSC,ClRef pClRef,
  * thread. Note that prref might be NULL if we have abolished the
  * predicate. */
 
+/* Allocation is determined by the manager, not the current trie operation. */
+static void free_delcf_struct(Structure_Manager *manager, DelCFptr frame) {
+#ifdef MULTI_THREAD
+  if (manager == &smDelCF) {
+    SM_DeallocateSharedStruct(*manager,frame);
+  } else
+#endif
+  {
+    SM_DeallocateStruct(*manager,frame);
+  }
+}
+
 #define Free_DelCF(pDCF,pPRREF,chain_begin,SM) {			\
   if (DCF_PrevDCF(pDCF) == 0) {						\
     chain_begin = DCF_NextDCF(pDCF);					\
@@ -2488,7 +2508,7 @@ DelCFptr new_DelCF_clause(PrRef pPrRef,Psc pPSC,ClRef pClRef,
   if (DCF_NextPredDCF(pDCF) != 0) {					\
     DCF_PrevPredDCF(DCF_NextPredDCF(pDCF)) = DCF_PrevPredDCF(pDCF);	\
   }									\
-  SM_DeallocatePossSharedStruct(SM,pDCF);				\
+  free_delcf_struct(&(SM),pDCF);					\
 }
 
 /* * * * * * * * * */
@@ -2505,16 +2525,19 @@ DelCFptr new_DelCF_clause(PrRef pPrRef,Psc pPSC,ClRef pClRef,
 */
 
 void check_insert_global_delcf_pred(CTXTdeclc PrRef prref,Psc psc) { 
-  DelCFptr dcf = PrRef_DelCF(prref);
+  DelCFptr dcf;
+  DelCFptr next;
 
   SYS_MUTEX_LOCK(MUTEX_DYNAMIC);
+  dcf = PrRef_DelCF(prref);
   while ( dcf != 0 ) {
+    next = DCF_NextPredDCF(dcf);
     if (DCF_Type(dcf) == DELETED_CLREF) {
       //      fprintf(stderr,"Prref over-riding clref for %s/%d\n",
       //	      get_name(psc),get_arity(psc));
       Free_DelCF(dcf,prref,delcf_chain_begin,smDelCF);
     }
-    dcf = DCF_NextPredDCF(dcf);
+    dcf = next;
   }
   SM_AllocateSharedStruct( smDelCF, dcf ) ;
   new_DelCF_pred(CTXTc prref,psc,&delcf_chain_begin,dcf);
@@ -2524,14 +2547,16 @@ void check_insert_global_delcf_pred(CTXTdeclc PrRef prref,Psc psc) {
 #ifdef MULTI_THREAD
 void check_insert_private_delcf_pred(CTXTdeclc PrRef prref,Psc psc) { 
   DelCFptr dcf = PrRef_DelCF(prref);
+  DelCFptr next;
 
   while ( dcf != 0 ) {
+    next = DCF_NextPredDCF(dcf);
     if (DCF_Type(dcf) == DELETED_CLREF) {
       //      fprintf(stderr,"Prref over-riding clref for %s/%d\n",
       //	      get_name(psc),get_arity(psc));
       Free_DelCF(dcf,prref,private_delcf_chain_begin,*private_smDelCF);
     }
-    dcf = DCF_NextPredDCF(dcf);
+    dcf = next;
   }
   SM_AllocateStruct( *private_smDelCF, dcf ) ;
   new_DelCF_pred(CTXTc prref,psc,&private_delcf_chain_begin,dcf);
@@ -2543,10 +2568,11 @@ void check_insert_private_delcf_pred(CTXTdeclc PrRef prref,Psc psc) {
 
 void check_insert_global_delcf_clause(CTXTdeclc PrRef prref,
 				      Psc psc,ClRef clref) { 
-  DelCFptr dcf = PrRef_DelCF(prref);
+  DelCFptr dcf;
   int found = 0;
 
   SYS_MUTEX_LOCK(MUTEX_DYNAMIC);
+  dcf = PrRef_DelCF(prref);
   //  while ( dcf != 0 ) {
   //    if (DCF_Type(dcf) == DELETED_CLREF && DCF_ClRef(dcf) == clref) {
       //      fprintf(stderr,"Found clref for %s/%d\n",
@@ -2592,7 +2618,7 @@ void check_insert_private_delcf_clause(CTXTdeclc PrRef prref,
   check_insert_private_delcf_pred(context,prref,psc)	 
 
 #define check_insert_private_delcf_clause(context,prref,psc,clref)	\
-  check_insert_global_delcf_clause(context,prref,psc,clref)	 
+  check_insert_private_delcf_clause(context,prref,psc,clref)
 
 #else 
 #define check_insert_private_delcf_pred(prref,psc)	\
@@ -2785,15 +2811,24 @@ int gc_dynamic(CTXTdecl)
   if (pflags[CLAUSE_GARBAGE_COLLECT] == 0) return -1;
 
 #ifdef MULTI_THREAD
+  /* Keep worker creation/retirement outside the shared sweep.  A count
+     snapshot alone can become stale before a shared clause is reclaimed. */
+  pthread_mutex_lock(&th_mutex);
   if (flags[NUM_THREADS] == 1 ) {
-    if (!delcf_chain_begin && !private_delcf_chain_begin) return 0;
+    if (!delcf_chain_begin && !private_delcf_chain_begin) {
+      pthread_mutex_unlock(&th_mutex);
+      return 0;
+    }
     if (!mark_dynamic(CTXT)) {
+      SET_TRIE_ALLOCATION_TYPE_SHARED() ;
+      ctr = sweep_dynamic(CTXTc &delcf_chain_begin,&smDelCF);
       SET_TRIE_ALLOCATION_TYPE_PRIVATE() ;
-      ctr = sweep_dynamic(CTXTc &delcf_chain_begin,private_smDelCF) + 
-	sweep_dynamic(CTXTc &private_delcf_chain_begin,private_smDelCF);
+      ctr += sweep_dynamic(CTXTc &private_delcf_chain_begin,private_smDelCF);
     }
     unmark_cpstack_retract(CTXT);
+    pthread_mutex_unlock(&th_mutex);
   } else {
+    pthread_mutex_unlock(&th_mutex);
     if (!private_delcf_chain_begin) return 0;
     if (!mark_dynamic(CTXT)) {
       SET_TRIE_ALLOCATION_TYPE_PRIVATE() ;
@@ -2819,16 +2854,28 @@ int gc_dynamic(CTXTdecl)
    displblks. */
 #ifdef MULTI_THREAD
 
+static void reclaim_clause_chain(CTXTdeclc ClRef, int);
+
 static inline void thread_free_private_delcfs(CTXTdecl) {
 
   DelCFptr next_delcf;
   DelCFptr delcf = private_delcf_chain_begin;
 
+  SYS_MUTEX_LOCK(MUTEX_DYNAMIC);
   while (delcf) {
     next_delcf = DCF_NextDCF(delcf);
-    mem_dealloc(delcf,sizeof(DeletedClauseFrame),ASSERT_SPACE);		
+    /* Live private prrefs have already been freed. Predicate-level frames
+       own detached generations; reclaim every clause, including individually
+       retracted clauses whose frames were superseded by retractall. Individual
+       clause frames need no separate free: their owning chain reclaims them. */
+    if (DCF_Type(delcf) == DELETED_PRREF)
+      reclaim_clause_chain(CTXTc DCF_ClRef(delcf), TRUE);
+    /* Frames belong to private_smDelCF's blocks, released with the manager. */
+    SM_DeallocateStruct(*private_smDelCF,delcf);
     delcf = next_delcf;
   }
+  private_delcf_chain_begin = NULL;
+  SYS_MUTEX_UNLOCK(MUTEX_DYNAMIC);
 }
 
 /* free_private_prref() is the same as free_prref, except that it
@@ -2837,7 +2884,7 @@ static inline void thread_free_private_delcfs(CTXTdecl) {
 
 void free_private_prref(CTXTdeclc CPtr *p) {
 
-    if ( *(pb)p == tabletrysingle )
+    if (*(pb)p == tabletrysingle || *(pb)p == tabletrysinglenoanswers)
       {
 	TIFptr mtTIF = (TIFptr) *(p+2);
 	// Necessary?
@@ -2869,10 +2916,15 @@ void thread_free_dyn_blks(CTXTdecl) {
     if (xsb_thread_entry <= dispblk->MaxThread) {
       prref0 = (PrRef)(&(dispblk->Thread0))[xsb_thread_entry];
       if (prref0) {
-	if (cell_opcode((CPtr *)prref0) == tabletrysingle) 
+	if (cell_opcode((CPtr *)prref0) == tabletrysingle ||
+            cell_opcode((CPtr *)prref0) == tabletrysinglenoanswers)
 	  prref = (PrRef)((CPtr *)prref0)[6];
 	else prref = prref0;
-	retractall_prref(CTXTc prref);
+        if (PredOpCode(prref) == jump)
+          retractall_prref(CTXTc prref); /* trie-asserted predicates */
+        else if (PredOpCode(prref) != fail && PrRef_FirstClRef(prref))
+          /* This worker cannot resume any of its private choicepoints. */
+          reclaim_clause_chain(CTXTc PrRef_FirstClRef(prref), TRUE);
 	free_private_prref(CTXTc (CPtr *)prref0);
 	//	printf("set prref free for thread %d\n",xsb_thread_id);
        	(&(dispblk->Thread0))[xsb_thread_entry] = (CPtr) NULL;
@@ -2885,8 +2937,9 @@ void thread_free_dyn_blks(CTXTdecl) {
 /* Called upon a thread's exit. */
 
 void release_private_dynamic_resources(CTXTdecl) {
+  /* Clear per-slot prrefs before a replacement can reuse their DelCF links. */
+  thread_free_dyn_blks(CTXT);
   thread_free_private_delcfs(CTXT);
-  //  thread_free_dyn_blks(CTXT);
 }
 
 #endif
@@ -3389,10 +3442,6 @@ PrRef build_prref( CTXTdeclc Psc psc )
   PrRef p;
   pb new_ep;
   //  Integer Tabled = ptoc_int(CTXTc 2);
-#ifdef MULTI_THREAD
-  struct DispBlk_t *dispblk;
-#endif
-
   psc_set_type(psc, T_DYNA);
   psc_set_env(psc, T_VISIBLE);
 
@@ -3400,13 +3449,7 @@ PrRef build_prref( CTXTdeclc Psc psc )
   if (get_data(psc) == NULL) 
     psc_set_data(psc,global_mod);
     
-#ifdef MULTI_THREAD
-  dispblk = ((struct DispBlk_t **)get_ep(psc))[1];
   allocate_prref_tab_and_tif(CTXTc psc,&p,&new_ep);
-  (&(dispblk->Thread0))[xsb_thread_entry] = (CPtr) new_ep;
-#else
-  allocate_prref_tab_and_tif(CTXTc psc,&p,&new_ep);
-#endif
 
   p->psc = psc;
   p-> mark = 0;
@@ -3460,12 +3503,13 @@ xsbBool db_build_prref( CTXTdecl /* PSC, Tabled?, -PrRef */ ) {
 
 PrRef get_prref(CTXTdeclc Psc psc) {
   PrRef prref;
+  /* Keep entry lookup and lazy prref/dispatch-slot creation together. */
+  SYS_MUTEX_LOCK(MUTEX_DYNAMIC);
   if (get_ep(psc) == (byte *)&fail_inst) {
     prref = build_prref(CTXTc psc);
   } else {
     prref = dynpredep_to_prref(CTXTc get_ep(psc));
 #ifdef MULTI_THREAD
-    //  SYS_MUTEX_LOCK( MUTEX_DYNAMIC );
     if (!prref) {
       pb new_ep;
       struct DispBlk_t *dispblk = ((struct DispBlk_t **)get_ep(psc))[1];
@@ -3474,6 +3518,7 @@ PrRef get_prref(CTXTdeclc Psc psc) {
     }
 #endif
   }
+  SYS_MUTEX_UNLOCK(MUTEX_DYNAMIC);
   return prref;
 }
 
@@ -3589,6 +3634,20 @@ static inline int clref_trie_asserted(CPtr Clref) {
 /* called by gen_retractall in case the predicate "abolished" is a trie.
    This deletes from the root of the trie, as obtained by the first ClRef */
 
+/* A shared predicate's asserted trie must survive the exit of any worker
+   that inserted into it. Use the same managers to insert and remove nodes. */
+static void select_assert_trie_managers(CTXTdeclc Psc psc) {
+#ifdef MULTI_THREAD
+  if (get_shared(psc)) {
+    threads_current_sm = SHARED_SM;
+    smBTN = &smAssertBTN;
+    smBTHT = &smAssertBTHT;
+    return;
+  }
+#endif
+  switch_to_trie_assert;
+}
+
 static void abolish_trie_asserted_stuff(CTXTdeclc PrRef prref) {
 
    BTNptr pRoot;
@@ -3597,7 +3656,7 @@ static void abolish_trie_asserted_stuff(CTXTdeclc PrRef prref) {
    /*** printf("abolish_trie\n"); ***/
    b = (CPtr)prref->FirstClRef;
    pRoot = (BTNptr)*(b + 3);
-   switch_to_trie_assert;
+   select_assert_trie_managers(CTXTc DecodeTrieFunctor(TN_Symbol(pRoot)));
    SYS_MUTEX_LOCK(MUTEX_TRIE);
    delete_trie(CTXTc pRoot);
    SYS_MUTEX_UNLOCK(MUTEX_TRIE);
@@ -3681,6 +3740,14 @@ void retractall_prref(CTXTdeclc PrRef prref) {
    associated with it)
 */
 void gc_retractall(CTXTdeclc ClRef clref) {
+#ifdef MULTI_THREAD
+  reclaim_clause_chain(CTXTc clref, FALSE);
+}
+
+/* Normal clause GC leaves individually retracted clauses to their DelCFs.
+   Retirement owns all private chains and must reclaim those clauses too. */
+static void reclaim_clause_chain(CTXTdeclc ClRef clref, int reclaim_retracted) {
+#endif
   int btop = 0;
   ClRef buffer;
   ClRef buffers_to_free[MAXDYNFREEBUFF];
@@ -3703,7 +3770,11 @@ void gc_retractall(CTXTdeclc ClRef clref) {
       case INDEXED_CL:
 	if (another_buff(ClRefTryInstr(buffer)))
 	  buffers_to_free[btop++] = ClRefNext(buffer);
+#ifdef MULTI_THREAD
+	if (reclaim_retracted || ClRefNotRetracted(buffer)) {
+#else
 	if( ClRefNotRetracted(buffer) ) {
+#endif
 	  /*		retract_clause(buffer,0) */
 	  /* really_delete_clause(buffer); */
 	  mem_dealloc((pb)ClRefAddr(buffer),ClRefSize(buffer),ASSERT_SPACE);
@@ -4068,25 +4139,24 @@ xsbBool dynamic_code_function( CTXTdecl )
     Cell addr;
     byte termType;
 
-    //    addr = iso_ptoc_callable_arg(CTXTc 2, ptoc_string(CTXTc 4),ptoc_int(CTXTc 5));
+    PrRef prref = NULL;
     addr = iso_ptoc_callable_arg(CTXTc 2, 4,5);
     psc = term_psc(addr);
-    //    printf("converting to dyna %s/%d\n",get_name(psc),get_arity(psc));
+    /* A second worker declaring the same predicate must see the published
+       dispatch entry before it decides whether to create one. */
+    SYS_MUTEX_LOCK(MUTEX_DYNAMIC);
     termType = get_type(psc);
-    //    printf("here %d %d %d\n",addr,psc,termType);
-    if ( termType == T_DYNA ) {			             /* already dynamic */
-      ctop_int(CTXTc 3,(Integer)get_prref(CTXTc psc));
-      //      printf("psc %p prref %p\n",psc,get_prref(psc));
-    }
-    else if (termType == T_ORDI || termType == T_UDEF) {     /* undefined, it's first clause */
-      SYS_MUTEX_LOCK( MUTEX_DYNAMIC);
-      ctop_int(CTXTc 3, (Integer)build_prref(CTXTc psc));
-      SYS_MUTEX_UNLOCK( MUTEX_DYNAMIC );
-    }
-    else if (termType == T_PRED) 
+    if (termType == T_DYNA)
+      prref = get_prref(CTXTc psc);
+    else if (termType == T_ORDI || termType == T_UDEF)
+      prref = build_prref(CTXTc psc);
+    SYS_MUTEX_UNLOCK(MUTEX_DYNAMIC);
+    if (prref)
+      ctop_int(CTXTc 3,(Integer)prref);
+    else if (termType == T_PRED)
       xsb_permission_error(CTXTc "modify","static",ptoc_tag(CTXTc 2),
-			   ptoc_string(CTXTc 4),(int)ptoc_int(CTXTc 5));
-    else 
+                           ptoc_string(CTXTc 4),(int)ptoc_int(CTXTc 5));
+    else
       xsb_type_error(CTXTc "callable",ptoc_tag(CTXTc 2),ptoc_string(CTXTc 4),(int)ptoc_int(CTXTc 5));
   }
     break;
@@ -4114,24 +4184,24 @@ xsbBool dynamic_code_function( CTXTdecl )
     Psc psc;
     Cell addr;
     byte termType;
+    PrRef prref;
+    int has_clauses;
 
       addr = iso_ptoc_callable_arg(CTXTc 2, 4,5);
       psc = term_psc(addr);
       termType = get_type(psc);
-      //      printf("Term Type %d\n",termType);
       if ( termType == T_DYNA || termType == T_ORDI) {		
-	//	printf("ep %p %x %p %x \n",get_ep(psc),*get_ep(psc),dynpredep_to_prref(CTXTc get_ep(psc)),
-	//%	     *(pb) dynpredep_to_prref(CTXTc get_ep(psc)));
-	if (*(pb) dynpredep_to_prref(CTXTc get_ep(psc)) == fail) 
-	  ctop_int(CTXTc 3,FALSE);
-	else 	  
-	  ctop_int(CTXTc 3,TRUE);
+        SYS_MUTEX_LOCK(MUTEX_DYNAMIC);
+        prref = dynpredep_to_prref(CTXTc get_ep(psc));
+        /* A private predicate may have no clause storage in this engine. */
+        has_clauses = prref != NULL && *(pb)prref != fail;
+        SYS_MUTEX_UNLOCK(MUTEX_DYNAMIC);
+        ctop_int(CTXTc 3,has_clauses);
       }
-      else { //if (termType == T_PRED) 
+      else {
 	xsb_permission_error(CTXTc "access","non_dynamic",ptoc_tag(CTXTc 2),
 			     ptoc_string(CTXTc 4),(int)ptoc_int(CTXTc 5));
       }
-      //      else return FALSE;
       break;
   }
 
@@ -4220,12 +4290,12 @@ int trie_assert(CTXTdecl)
   xsb_dbgmsg((LOG_DEBUG,"\n"));
 #endif
 
+  SYS_MUTEX_LOCK( MUTEX_DYNAMIC );
   Trie_Asserted_Clref = trie_asserted_clref(Prref);
 
   xsb_dbgmsg((LOG_ASSERT, " Trie_Asserted_Clref %p",Trie_Asserted_Clref));
 
-  switch_to_trie_assert;
-  SYS_MUTEX_LOCK( MUTEX_DYNAMIC );
+  select_assert_trie_managers(CTXTc psc);
   if(Trie_Asserted_Clref == NULL){
     /*
      * Allocate the trie node as in old trie assert: put it in a clref
@@ -4297,7 +4367,7 @@ int trie_retract(CTXTdecl)
     xsb_dbgmsg((LOG_DEBUG, " Deleting from Instrn Node %p",  inst_node_ptr ));
     xsb_dbgmsg((LOG_DEBUG, 
 	       " Before: Child of Instrn Node %p", Child(inst_node_ptr)));
-    switch_to_trie_assert;
+    select_assert_trie_managers(CTXTc DecodeTrieFunctor(TN_Symbol(inst_node_ptr)));
     SYS_MUTEX_LOCK(MUTEX_TRIE);
     delete_branch(CTXTc Last_Nod_Sav, &(Child(inst_node_ptr)),VARIANT_EVAL_METHOD);
     SYS_MUTEX_UNLOCK(MUTEX_TRIE);

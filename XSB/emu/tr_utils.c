@@ -479,15 +479,7 @@ VariantSF get_call(CTXTdeclc Cell callTerm, Cell *retTerm,int *incr_dyn_leaf_fla
    trie_allocation_type is set to private/shared before using this
    function. */
 static void free_trie_ht(CTXTdeclc BTHTptr ht) {
-#ifdef MULTI_THREAD
-  if (BTHT_NumBuckets(ht) == TrieHT_INIT_SIZE 
-      && threads_current_sm != SHARED_SM) {
-    SM_DeallocateStruct(*private_smTableBTHTArray,BTHT_BucketArray(ht)); 
-  }
-  else
-#endif
-    mem_dealloc(BTHT_BucketArray(ht),BTHT_NumBuckets(ht)*sizeof(void *),
-		TABLE_SPACE);
+  mem_dealloc(BTHT_BucketArray(ht), BTHT_NumBuckets(ht)*sizeof(void *), TABLE_SPACE);
 #ifdef MULTI_THREAD
   if( threads_current_sm == SHARED_SM )
 	SM_Lock(*smBTHT);
@@ -4735,6 +4727,8 @@ void thread_free_private_tifs(CTXTdecl) {
 }
 
 void release_private_tabling_resources(CTXTdecl) {
+  /* Deferred interned-trie deletions own records outside the structure pools. */
+  while (IGRhead) reclaim_uninterned_nr(CTXTc IGRhead->root);
 
   thread_free_private_deltfs(CTXT);
   thread_free_private_tifs(CTXT);
@@ -4750,8 +4744,7 @@ void release_private_tabling_resources(CTXTdecl) {
   SM_ReleaseResources(*private_smProdSF);
   SM_ReleaseResources(*private_smConsSF);
   SM_ReleaseResources(*private_smASI);
-  mem_dealloc(itrie_array,((max_interned_tries_glc+1) * sizeof(struct interned_trie_t)), TABLE_SPACE);
-  //    mem_calloc(max_interned_tries_glc+1, sizeof(struct interned_trie_t), TABLE_SPACE);
+
 }
 
 #endif

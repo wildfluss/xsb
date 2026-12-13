@@ -51,8 +51,8 @@
 #include <string.h>
 
 #include "auxlry.h"
-#include "binding.h"
 #include "context.h"
+#include "binding.h"
 #include "cell_xsb.h"
 #include "memory_xsb.h"
 #include "register.h"
@@ -120,13 +120,17 @@ extern char *pspace_cat[];
 struct memcount_t memcount_gl = {0,0,0};
 
 void print_mem_allocs(char * String) {
+  struct memcount_t counts;
+
+  SYS_MUTEX_LOCK_NOERROR(MUTEX_MEM);
+  counts = memcount_gl;
+  memcount_gl.num_mem_allocs = memcount_gl.num_mem_reallocs = memcount_gl.num_mem_deallocs = 0;
+  SYS_MUTEX_UNLOCK_NOERROR(MUTEX_MEM);
 
   printf("\n(%s)System memory interactions since last use:\n",String);
-  printf("Memory Allocations: %d\n",memcount_gl.num_mem_allocs);
-  printf("Memory Reallocations: %d\n",memcount_gl.num_mem_reallocs);
-  printf("Memory Deallocations: %d\n",memcount_gl.num_mem_deallocs);
-
-  memcount_gl.num_mem_allocs = memcount_gl.num_mem_reallocs = memcount_gl.num_mem_deallocs = 0;
+  printf("Memory Allocations: %d\n",counts.num_mem_allocs);
+  printf("Memory Reallocations: %d\n",counts.num_mem_reallocs);
+  printf("Memory Deallocations: %d\n",counts.num_mem_deallocs);
 }
 #else
 void print_mem_allocs(char * String) {
@@ -138,7 +142,42 @@ void print_mem_allocs(char * String) {
 
 /* === alloc permanent memory ============================================== */
 
-UInteger pspace_tot_gl = 0;
+/* Counters are shared even in optimized MT builds. Keep their lock separate
+   from allocation and error handling, which may themselves allocate memory. */
+extern UInteger pspacesize[NUM_CATS_SPACE];
+static UInteger pspace_tot_gl = 0;
+#ifdef MULTI_THREAD
+static pthread_mutex_t space_accounting_mut = PTHREAD_MUTEX_INITIALIZER;
+#define SPACE_ACCOUNTING_LOCK() pthread_mutex_lock(&space_accounting_mut)
+#define SPACE_ACCOUNTING_UNLOCK() pthread_mutex_unlock(&space_accounting_mut)
+#else
+#define SPACE_ACCOUNTING_LOCK()
+#define SPACE_ACCOUNTING_UNLOCK()
+#endif
+
+UInteger mem_space_size(int category) {
+  UInteger size;
+  SPACE_ACCOUNTING_LOCK();
+  size = pspacesize[category];
+  SPACE_ACCOUNTING_UNLOCK();
+  return size;
+}
+
+UInteger mem_space_total(void) {
+  UInteger size;
+  SPACE_ACCOUNTING_LOCK();
+  size = pspace_tot_gl;
+  SPACE_ACCOUNTING_UNLOCK();
+  return size;
+}
+
+void mem_space_adjust(size_t oldsize, size_t newsize, int category) {
+  SPACE_ACCOUNTING_LOCK();
+  if (category >= 0)
+    pspacesize[category] = pspacesize[category] - oldsize + newsize;
+  pspace_tot_gl = pspace_tot_gl - oldsize + newsize;
+  SPACE_ACCOUNTING_UNLOCK();
+}
 
 #define encode_memory_error(category,limit_type) (category << 2 | limit_type)
 
@@ -153,7 +192,7 @@ UInteger pspace_tot_gl = 0;
 
 #ifdef MULTI_THREAD
 #define CHECK_MAX_MEMORY(STRING) {				\
-    if ((int) flags[MAX_MEMORY] && (pspace_tot_gl + size)/K > (int) flags[MAX_MEMORY]) { \
+    if ((int) flags[MAX_MEMORY] && (mem_space_total() + size)/K > (int) flags[MAX_MEMORY]) { \
       flags[MAX_MEMORY] = (int) (flags[MAX_MEMORY]*1.2);		\
       if (flags[MAX_MEMORY_ACTION] == XSB_ERROR)			\
 	xsb_throw_memory_error(encode_memory_error(category,USER_MEMORY_LIMIT)); \
@@ -162,7 +201,7 @@ UInteger pspace_tot_gl = 0;
 #else
 #define CHECK_MAX_MEMORY(STRING) {				\
     /*     printf("Checking memory %s\n",STRING);		*/	\
-    if ((int) flags[MAX_MEMORY] && (pspace_tot_gl + size)/K > (int) flags[MAX_MEMORY]) { \
+    if ((int) flags[MAX_MEMORY] && (mem_space_total() + size)/K > (int) flags[MAX_MEMORY]) { \
       /*      printf("handling internal memory overflow %s\n",STRING);*/ \
       flags[MAX_MEMORY] = (int) (flags[MAX_MEMORY]*1.2);		\
       if (flags[MAX_MEMORY_ACTION] == XSB_ERROR)			\
@@ -177,7 +216,7 @@ UInteger pspace_tot_gl = 0;
 #ifdef MULTI_THREAD
 #define CHECK_MAX_MEMORY_REALLOC(STRING) {				\
     /*     printf("Checking memory %s\n",STRING);		*/	\
-    if ((int) flags[MAX_MEMORY] && (pspace_tot_gl + (newsize-oldsize))/K > (int) flags[MAX_MEMORY]) { \
+    if ((int) flags[MAX_MEMORY] && (mem_space_total() + (newsize-oldsize))/K > (int) flags[MAX_MEMORY]) { \
       /*      printf("handling internal memory overflow %s\n",STRING);*/ \
       flags[MAX_MEMORY] = (int) (flags[MAX_MEMORY]*1.2);		\
       if (flags[MAX_MEMORY_ACTION] == XSB_ERROR)			\
@@ -187,7 +226,7 @@ UInteger pspace_tot_gl = 0;
 #else
 #define CHECK_MAX_MEMORY_REALLOC(STRING) {				\
     /*     printf("Checking memory %s\n",STRING);		*/	\
-    if ((int) flags[MAX_MEMORY] && (pspace_tot_gl + (newsize-oldsize))/K > (int) flags[MAX_MEMORY]) { \
+    if ((int) flags[MAX_MEMORY] && (mem_space_total() + (newsize-oldsize))/K > (int) flags[MAX_MEMORY]) { \
       /*      printf("handling internal memory overflow %s\n",STRING);*/ \
       flags[MAX_MEMORY] = (int) (flags[MAX_MEMORY]*1.2);		\
       if (flags[MAX_MEMORY_ACTION] == XSB_ERROR)			\
@@ -220,8 +259,8 @@ DllExport void* call_conv mem_alloc(size_t size, int category)
     size = (size+7) & ~0x7 ;	      /* round to 8 */
 
 #ifdef NON_OPT_COMPILE
-    memcount_gl.num_mem_allocs++;
     SYS_MUTEX_LOCK_NOERROR(MUTEX_MEM);
+    memcount_gl.num_mem_allocs++;
 #endif
 
     CHECK_MAX_MEMORY("mem_alloc");
@@ -239,8 +278,7 @@ DllExport void* call_conv mem_alloc(size_t size, int category)
       xsb_throw_memory_error(encode_memory_error(category,SYSTEM_MEMORY_LIMIT));
     }
     else { 
-      pspacesize[category] += size;
-      pspace_tot_gl += size;
+      mem_space_adjust(0, size, category);
     }
 
     //    printf("mem_alloced %d for tot %lu (%s)\n",size,pspace_tot_gl,pspace_cat[category]);
@@ -254,15 +292,14 @@ void *mem_alloc_nocheck(size_t size, int category)
 
     size = (size+7) & ~0x7 ;	      /* round to 8 */
 #ifdef NON_OPT_COMPILE
-    memcount_gl.num_mem_allocs++;
     SYS_MUTEX_LOCK_NOERROR(MUTEX_MEM);
+    memcount_gl.num_mem_allocs++;
 #endif
 
     ptr = (byte *) malloc(size);
 
     if (ptr) {
-      pspacesize[category] += size;
-      pspace_tot_gl += size;
+      mem_space_adjust(0, size, category);
     }
 
     //    printf("mem_alloced (nocheck) %zu for tot %lu\n",size,pspace_tot_gl);
@@ -286,8 +323,8 @@ void *mem_calloc(size_t size, size_t occs, int category)
     // #endif
 
 #ifdef NON_OPT_COMPILE
-    memcount_gl.num_mem_allocs++;
     SYS_MUTEX_LOCK_NOERROR(MUTEX_MEM);
+    memcount_gl.num_mem_allocs++;
 #endif
 
     CHECK_MAX_MEMORY("mem_calloc");
@@ -304,8 +341,7 @@ void *mem_calloc(size_t size, size_t occs, int category)
       xsb_throw_memory_error(encode_memory_error(category,SYSTEM_MEMORY_LIMIT));
     }
     else {
-      pspacesize[category] += length;
-      pspace_tot_gl += length;
+      mem_space_adjust(0, length, category);
     }
 
     //    mem_dbg(("mem_calloced %d for tot %ld (%s)\n",length,pspace_tot_gl,pspace_cat[category]));
@@ -324,15 +360,14 @@ void *mem_calloc_nocheck(size_t size, size_t occs, int category)
 
 #ifdef NON_OPT_COMPILE
     //    printf("Callocing size %d occs %d category %d\n",size,occs,category);
-    memcount_gl.num_mem_allocs++;
     SYS_MUTEX_LOCK_NOERROR(MUTEX_MEM);
+    memcount_gl.num_mem_allocs++;
 #endif
 
     ptr = (byte *) calloc(size,occs);
 
     if (ptr) {
-      pspacesize[category] += length;
-      pspace_tot_gl += length;
+      mem_space_adjust(0, length, category);
     }
 
     //    printf("mem_calloced %d for tot %d (%s)\n",length,pspace_tot_gl,pspace_cat[category]);
@@ -356,13 +391,11 @@ DllExport void* call_conv mem_realloc(void *addr, size_t oldsize, size_t newsize
     oldsize = (oldsize+7) & ~0x7 ;	      /* round to 8 */
 
 #ifdef NON_OPT_COMPILE
-    memcount_gl.num_mem_reallocs++;
     SYS_MUTEX_LOCK_NOERROR(MUTEX_MEM);
+    memcount_gl.num_mem_reallocs++;
 #endif
 
     CHECK_MAX_MEMORY_REALLOC("mem_realloc");
-
-    pspacesize[category] = pspacesize[category] - oldsize + newsize;
 
     new_addr = (byte *) realloc(addr,newsize);
 #if defined(GENERAL_TAGGING)
@@ -375,8 +408,7 @@ DllExport void* call_conv mem_realloc(void *addr, size_t oldsize, size_t newsize
       xsb_throw_memory_error(encode_memory_error(category,SYSTEM_MEMORY_LIMIT));
     }
     else { 
-      pspacesize[category] = pspacesize[category] -oldsize + newsize;
-      pspace_tot_gl =  pspace_tot_gl -oldsize + newsize;
+      mem_space_adjust(oldsize, newsize, category);
     }
 
     //    printf("mem_realloced %d -> %d for tot %d\n",oldsize,newsize,pspace_tot_gl);
@@ -390,12 +422,13 @@ DllExport void* call_conv mem_realloc(void *addr, size_t oldsize, size_t newsize
      newsize = (newsize+7) & ~0x7 ;	      /* round to 8 */
      oldsize = (oldsize+7) & ~0x7 ;	      /* round to 8 */
  #ifdef NON_OPT_COMPILE
-     memcount_gl.num_mem_reallocs++;
      SYS_MUTEX_LOCK_NOERROR(MUTEX_MEM);
+     memcount_gl.num_mem_reallocs++;
  #endif
-     pspacesize[category] = pspacesize[category] - oldsize + newsize;
- 
+
      new_addr = (byte *) realloc(addr,newsize);
+     if (new_addr != NULL || newsize == 0)
+       mem_space_adjust(oldsize, newsize, category);
  #if defined(GENERAL_TAGGING)
      extend_enc_dec_as_nec(new_addr,new_addr+newsize);
  #endif
@@ -412,13 +445,12 @@ DllExport void call_conv mem_dealloc(void *addr, size_t size, int category)
   //  int i;
     size = (size+7) & ~0x7 ;	      /* round to 8 */
 #ifdef NON_OPT_COMPILE
-    memcount_gl.num_mem_deallocs++;
     SYS_MUTEX_LOCK_NOERROR(MUTEX_MEM);
+    memcount_gl.num_mem_deallocs++;
     //    if (size > 0) for (i=0; i<size/4-1; i++) *((CPtr *)addr + i) = (CPtr)0xefefefef;
 #endif
-    pspacesize[category] -= size;
+    mem_space_adjust(size, 0, category);
     mem_dbg(("dealloc %p,%d\n",addr,size));
-    pspace_tot_gl -= size;
 
     if (addr != NULL && size > 0) {
       free(addr);
@@ -624,7 +656,7 @@ Please use -c N or cpsize(N) to start with a larger choice point stack"
      --------------------------- */
   tcpstack.low = new_trail;
   tcpstack.high = new_cps;
-  pspace_tot_gl = pspace_tot_gl + (newsize - tcpstack.size)*K;
+  mem_space_adjust(tcpstack.size*K, newsize*K, -1);
   tcpstack.size = newsize;
   
   trreg = (CPtr *)((byte *)trreg + trail_offset);
@@ -786,7 +818,7 @@ void complstack_realloc (CTXTdeclc size_t newsize) {
      --------------------------- */
   complstack.low = new_top;
   complstack.high = new_bottom;
-  pspace_tot_gl = pspace_tot_gl + (newsize - complstack.size)*K;
+  mem_space_adjust(complstack.size*K, newsize*K, -1);
   complstack.size = newsize;
   
   openreg = (CPtr)((byte *)openreg + bottom_offset);

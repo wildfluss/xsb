@@ -33,7 +33,7 @@
 #define XSB_ASYNINT_UNRECOGNIZED() XSB_ASYNINT_STORE(asynint_val, 0)
 #endif
 
-#define attv_pending_interrupts (isnonvar(cell((CPtr)glstack.low)))
+#define attv_pending_interrupts (isnonvar(int_head))
 
 #ifndef MULTI_THREAD
 /* Argument Registers

@@ -30,3 +30,6 @@ cleanup_workers([Id|Ids]) :-
     cleanup_workers(Ids).
 
 must(Goal) :- (call(Goal) -> true ; throw(assertion_failed(Goal))).
+
+repeat_test(0,_) :- !.
+repeat_test(N,Goal) :- must(Goal), M is N-1, repeat_test(M,Goal).

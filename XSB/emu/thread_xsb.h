@@ -32,6 +32,7 @@
 xsbBool xsb_thread_request( CTXTdecl ) ;
 xsbBool mt_random_request( CTXTdecl ) ;
 int xsb_thread_self() ;
+int xsb_thread_interrupt_pending(CTXTdecl);
 
 #define INC_MASK_RIGHT			0x3ff
 
@@ -44,6 +45,9 @@ extern void tripwire_interrupt(CTXTdeclc char *);
 #endif
 
 #ifdef MULTI_THREAD
+
+/* Also guards the active count and the transition to shared-clause GC. */
+extern pthread_mutex_t th_mutex;
 
 #ifdef WIN_NT
 typedef pthread_t* pthread_t_p;
@@ -73,6 +77,7 @@ typedef struct Mutex_Frame {
   pthread_mutex_t th_mutex;
   int num_locks;
   Integer owner;
+  int owner_depth;
 } MutexFrame;
 
 typedef struct Dynamic_Mutex_Frame *DynMutPtr;
@@ -86,6 +91,9 @@ typedef struct Dynamic_Mutex_Frame {
 } DynMutexFrame;
 
 extern MutexFrame sys_mut[MAX_SYS_MUTEXES];
+extern void system_mutex_lock_record(int, Integer);
+extern void system_mutex_unlock_record(int);
+extern void system_mutex_count_lock(int);
 
 #define MUTARRAY_MUTEX(i) &(sys_mut[(i)].th_mutex)
 #define MUTARRAY_NUMLOCKS(i) sys_mut[(i)].num_locks
@@ -113,6 +121,7 @@ extern "C" {
 #endif
 
 extern int call_conv xsb_ccall_thread_create(th_context *th,th_context **thread_return);
+extern int call_conv xsb_ccall_thread_reclaim(th_context *th);
 
 #ifdef __cplusplus
 }
@@ -121,18 +130,17 @@ extern int call_conv xsb_ccall_thread_create(th_context *th,th_context **thread_
 #ifdef NON_OPT_COMPILE
 
 #define SYS_MUTEX_LOCK( M )   {pthread_mutex_lock(MUTARRAY_MUTEX(M));	      \
-                               MUTARRAY_OWNER(M) = xsb_thread_id;	      \
-                               MUTARRAY_NUMLOCKS(M)++; }
+                               system_mutex_lock_record(M, xsb_thread_id); }
 
 #define SYS_MUTEX_LOCK_NOERROR( M )   {pthread_mutex_lock(MUTARRAY_MUTEX(M));  \
-                                       MUTARRAY_NUMLOCKS(M)++; }
+                                       system_mutex_count_lock(M); }
 
-#define SYS_MUTEX_INCR( M )	{ MUTARRAY_NUMLOCKS(M)++; }
+#define SYS_MUTEX_INCR( M )	{ system_mutex_count_lock(M); }
 
 #else
 
 #define SYS_MUTEX_LOCK( M )   {pthread_mutex_lock( MUTARRAY_MUTEX(M));	      \
-                               MUTARRAY_OWNER(M) = xsb_thread_id; }
+                               system_mutex_lock_record(M, xsb_thread_id); }
 
 #define SYS_MUTEX_LOCK_NOERROR( M )   {pthread_mutex_lock(MUTARRAY_MUTEX(M)); }
 
@@ -140,11 +148,11 @@ extern int call_conv xsb_ccall_thread_create(th_context *th,th_context **thread_
 
 #endif /* NON_OPT_COMPILE */
 
-#define SYS_MUTEX_UNLOCK( M )   {pthread_mutex_unlock( MUTARRAY_MUTEX(M) );        \
-                                 MUTARRAY_OWNER(M) = -1; }
+#define SYS_MUTEX_UNLOCK( M )   {system_mutex_unlock_record(M);        \
+                                 pthread_mutex_unlock( MUTARRAY_MUTEX(M) ); }
 
-#define SYS_MUTEX_UNLOCK_NOERROR( M )   {pthread_mutex_unlock( MUTARRAY_MUTEX(M) );        \
-                                         MUTARRAY_OWNER(M) = -1; }
+/* NOERROR locks never publish an owner, including nested uses. */
+#define SYS_MUTEX_UNLOCK_NOERROR( M )   {pthread_mutex_unlock( MUTARRAY_MUTEX(M) ); }
 #define THREAD_ENTRY(TID)		((Integer)(TID)&ENTRY_MASK)
 #else  /* not MULTI_THREAD */
 #define loader_lock(ctx) ((void)0)

@@ -134,7 +134,10 @@ extern DllExport System_Stack pdl,
 /* Program and Symbol Tables Space (in Bytes)
    ------------------------------------------ */
 extern UInteger pspacesize[NUM_CATS_SPACE];
-extern UInteger pspace_tot_gl;
+extern UInteger mem_space_size(int category);
+extern UInteger mem_space_total(void);
+/* category -1 accounts for stacks outside the permanent-space categories. */
+extern void mem_space_adjust(size_t oldsize, size_t newsize, int category);
 
 /* Memory Function Prototypes
    -------------------------- */
@@ -235,6 +238,6 @@ extern byte *check_interrupts_restore_insts_addr;
    }
 
 #define STACK_USER_MEMORY_LIMIT_OVERFLOW(oldSize, newSize)			\
-  (flags[MAX_MEMORY] && (pspace_tot_gl/1024 - oldSize + newSize > flags[MAX_MEMORY]))
+  (flags[MAX_MEMORY] && (mem_space_total()/1024 - oldSize + newSize > flags[MAX_MEMORY]))
 
 #endif /* _MEMORY_XSB_H_ */

@@ -2787,6 +2787,10 @@ argument positions.
     ADVANCE_PC(size_xxx);
     pcreg = lpcreg; 
     current_inst = lpcreg;
+    /* halt also returns control to an embedding caller between queries. Only
+       standalone engine termination owns this cleanup pass. */
+    if (xsb_mode != C_CALLING_XSB && xsb_run_native_cleanups(CTXT) != 0)
+      xsb_abort("Native resource cleanup is still pending. Retry cleanup before exiting XSB.");
 #ifdef MULTI_THREAD
     if (xsb_mode == C_CALLING_XSB && th != main_thread_gl) {
       int pthread_cond_wait_err;
@@ -3243,6 +3247,9 @@ extern pthread_mutexattr_t attr_rec_gl ;
      bld_cs((reg+1),((Cell)term_ptr));
      return(emuloop(CTXTc (pb)get_ep(c_callloop_psc)));
    } else if (flag == XSB_SHUTDOWN) {  /* shutdown xsb */
+
+     /* External solver cleanup */
+     if (xsb_run_native_cleanups(CTXT) != 0) return XSB_ERROR;
 
 #ifdef FOREIGN
 #ifndef FOREIGN_ELF

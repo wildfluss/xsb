@@ -125,6 +125,11 @@ int sys_syscall(CTXTdeclc int callno)
   case SYS_exit: {
     int exit_code;
     exit_code = (int)ptoc_int(CTXTc 3);
+    /* External solver cleanup */
+    if (xsb_run_native_cleanups(CTXT) != 0) {
+      xsb_abort("Native resource cleanup is still pending. Retry cleanup before exiting XSB.");
+      break;
+    }
     if (exit_code != 0)
       xsb_error("\nXSB exited with exit code: %d", exit_code);
     exit(exit_code); break;

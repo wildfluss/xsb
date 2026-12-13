@@ -29,6 +29,7 @@
 
 #include "xsb_debug.h"
 #include "xsb_config.h"
+#include "lifetime_audit.h"
 
 #if defined(MULTI_THREAD) && !defined(WIN_NT)
 #include <sys/time.h>
@@ -128,7 +129,38 @@ pthread_mutexattr_t attr_rec_gl;
 
 static int threads_initialized = FALSE;
 
+/* Cleanup and diagnostics inspect ownership without owning the system mutex.
+   Never acquire a system mutex while holding this bookkeeping mutex. */
+static pthread_mutex_t system_mutex_record_mut = PTHREAD_MUTEX_INITIALIZER;
+
+void system_mutex_count_lock(int index) {
+  pthread_mutex_lock(&system_mutex_record_mut);
+  sys_mut[index].num_locks++;
+  pthread_mutex_unlock(&system_mutex_record_mut);
+}
+
+void system_mutex_lock_record(int index, Integer owner) {
+  pthread_mutex_lock(&system_mutex_record_mut);
+  sys_mut[index].owner = owner;
+  sys_mut[index].owner_depth++;
+#ifdef NON_OPT_COMPILE
+  sys_mut[index].num_locks++;
+#endif
+  pthread_mutex_unlock(&system_mutex_record_mut);
+}
+
+void system_mutex_unlock_record(int index) {
+  pthread_mutex_lock(&system_mutex_record_mut);
+  if (--sys_mut[index].owner_depth == 0)
+    sys_mut[index].owner = -1;
+  pthread_mutex_unlock(&system_mutex_record_mut);
+}
+
 th_context * main_thread_gl = NULL;
+
+/* Attempts a worker makes before the main thread takes over its pending cleanups. */
+#define XSB_WORKER_CLEANUP_PASSES 3
+
 
 typedef struct xsb_thread_s
 {	
@@ -139,17 +171,21 @@ typedef struct xsb_thread_s
 	unsigned int		valid : 1;
 	unsigned int		detached : 1;
 	unsigned int		exited : 1;
+        unsigned int            join_reserved : 1; /* A joiner or the embedding C caller owns this slot. */
 	unsigned int		status : 3;
         unsigned int            aliased : 1;
+	unsigned int            exit_claimed : 1; /* Prolog exit cleanup has chosen an owner */
 	th_context *		ctxt;
 } xsb_thread_t;
 
 typedef enum 
   {
-    MESG_SEND, MESG_RECV, MESG_PEEK, MESG_DESTROY
+    MESG_SEND, MESG_RECV, MESG_PEEK, MESG_DESTROY, MESG_SIGNAL
   } op_type;
 
 #define VALID_THREAD(tid)	( tid >= 0 &&\
+                                ((UInteger)(tid) & ~((UInteger)INC_MASK | ENTRY_MASK)) == 0 &&\
+                                THREAD_ENTRY(tid) < max_threads_glc &&\
 				th_vec[THREAD_ENTRY(tid)].incarn == THREAD_INCARN(tid)\
 				&& th_vec[THREAD_ENTRY(tid)].valid )
 
@@ -168,6 +204,7 @@ MutexFrame sys_mut[MAX_SYS_MUTEXES];
 
 /* locks initialized at compile time */
 pthread_mutex_t th_mutex = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t th_exit_cond;
 pthread_mutex_t pub_mq_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 pthread_mutex_t completing_mut;
@@ -187,7 +224,7 @@ counter max_threads_sofar;
 char *mutex_names[] = {
 "mutex_dynamic","mutex_io","mutex_table","mutex_trie","mutex_symbol",
 "mutex_flags"," mutex_load_undef","mutex_delay","mutex_sys_system",
-"mutex_loader", "unused","unused","unused",
+"mutex_loader", "mutex_intern","unused","unused",
 "mutex_cons_list", "mutex_compl", 
 "mutex_string","mutex_call_trie","mutex_sm","mutex_threads", "mutex_sockets",
 "mutex_mem","mutex_odbc","mutex_gentag","mutex_dispbkhdr","unused",
@@ -215,7 +252,11 @@ th_context *find_context( Integer id )
 
 int valid_tid( int t )
 {
-	return VALID_THREAD(t);
+        int valid;
+        pthread_mutex_lock(&th_mutex);
+        valid = VALID_THREAD(t);
+        pthread_mutex_unlock(&th_mutex);
+	return valid;
 }
 
 #ifdef SHARED_COMPL_TABLES
@@ -304,7 +345,6 @@ static void init_mq_table(void)
 
 #define lock_message_queue(Ptr,String)					\
 { int status;								\
-  printf("lock mq_mutex %p %p\n",&Ptr,&Ptr->mq_mutex);			\
   status = pthread_mutex_lock(&Ptr->mq_mutex);				\
   if (status) printf("Error (%s) (thread %"Intfmt") locking queue %"Intfmt" in routine %s\n",strerror(status), \
 		      xsb_thread_entry,Ptr - mq_table,String);		\
@@ -450,22 +490,35 @@ void destroy_message_queue(CTXTdeclc int mqid) {
   int mq_index = THREAD_ENTRY(mqid);
   //  printf("warning! destroy_message_queue %d\n",mq_index);
   XSB_MQ_Ptr xsb_mq = &(mq_table[mq_index]);
+  MQ_Cell_Ptr pending = NULL, p;
 
   pthread_mutex_lock( &xsb_mq->mq_mutex );
   if( PUBLIC_MQ( xsb_mq ) )
   	check_deleted(CTXTc mqid, xsb_mq, MESG_DESTROY);
   xsb_mq->deleted = TRUE;
-  if( xsb_mq->n_threads == 0 ) {	
+  if( xsb_mq->n_threads == 0 ) {
     pthread_mutex_unlock( &xsb_mq->mq_mutex );
     queue_dealloc( xsb_mq );
   }
   else  {
     /* if there are threads waiting in the queue, mark it
        as deleted, wake up the thread, and let the last
-       one really delete it */
+       one really delete it.  The pending cells belong to this
+       incarnation: detach them under mq_mutex so the slot can be
+       reclaimed and reinitialized before the last waiter wakes, and
+       free each cell exactly once, here, after the queue is marked. */
+    pending = xsb_mq->first_message;
+    xsb_mq->first_message = NULL;
+    xsb_mq->last_message = NULL;
+    xsb_mq->size = 0;
     wake_queue(&xsb_mq->mq_has_messages);
     wake_queue(&xsb_mq->mq_has_free_cells);
     pthread_mutex_unlock( &xsb_mq->mq_mutex );
+    while (pending != NULL) {
+      p = pending->next;
+      mem_dealloc( pending, pending->size, THREAD_SPACE );
+      pending = p;
+    }
   }
 }
 
@@ -481,7 +534,9 @@ static int th_find( pthread_t_p tid )
 	pos = th_first_thread;
 
 	while( pos )
-		if( pthread_equal( P_PTHREAD_T, pos->tid ) )
+		/* A joined native handle can be reused before th_delete removes
+		 * its retired entry from this list. Only live contexts can own it. */
+		if( pos->ctxt && pthread_equal( P_PTHREAD_T, pos->tid ) )
 			return pos - th_vec;
 		else
 			pos = pos->next_entry;
@@ -538,6 +593,8 @@ static int th_new( th_context *ctxt, int is_detached, int is_aliased )
 	pos->exited = FALSE;
 	pos->valid = FALSE;
 	pos->aliased = is_aliased;
+	pos->exit_claimed = FALSE;
+        pos->join_reserved = FALSE;
 	pos->status = THREAD_RUNNING;
 	index = pos - th_vec;
 
@@ -549,7 +606,7 @@ static pthread_t_p th_get( Integer i )
 	int pos;
 	unsigned int incarn;
 
-	if( i < 0 )
+	if( !VALID_THREAD(i) )
 		return (pthread_t_p)0;
 
 	pos    = THREAD_ENTRY(i);
@@ -582,8 +639,10 @@ static void th_delete( int i )
 	{	/* add new hole at tail to minimise re-use of slots */
 		th_last_free->next_entry = &th_vec[i];
 		th_last_free = &th_vec[i];
-		th_last_free->next_entry = NULL;
 	}
+        /* The first returned slot also needs its live-list link cleared.
+           Otherwise exhausting the table makes live slots appear free. */
+        th_last_free->next_entry = NULL;
 	th_vec[i].valid = FALSE;
 }
 
@@ -652,6 +711,8 @@ static void copy_pflags( th_context *to, th_context *from )
 
 	for( i = 0; i < MAX_PRIVATE_FLAGS; i++ )
 		to->_pflags[i] = from->_pflags[i];
+	/* String input streams are owned by the creating engine. A worker
+	 * must not inherit one, including the temporary stream used by -e. */
 	if ((Integer)to->_pflags[CURRENT_INPUT] < 0)
 		to->_pflags[CURRENT_INPUT] = 0;
 }
@@ -695,7 +756,23 @@ static Integer xsb_thread_setup(th_context *th, int is_detached, int is_aliased)
   return pos;
 }
 
-/* cancelling is disabled at first, but re-enabled via thread_run */
+/* Called with th_mutex held before pthread_create has published the slot. */
+static void release_unstarted_slot(th_context *th, int pos) {
+  destroy_message_queue(CTXTc pos);
+  destroy_message_queue(CTXTc pos + max_threads_glc);
+  th_vec[pos].ctxt = NULL;
+  decrement_thread_nums;
+  th_delete(pos);
+}
+
+static void destroy_ccall_sync(th_context *th) {
+  pthread_cond_destroy(&th->_xsb_started_cond);
+  pthread_cond_destroy(&th->_xsb_done_cond);
+  pthread_mutex_destroy(&th->_xsb_ready_mut);
+  pthread_mutex_destroy(&th->_xsb_synch_mut);
+  pthread_mutex_destroy(&th->_xsb_query_mut);
+}
+
 static int xsb_thread_create_1(th_context *th, Cell goal, int glsize, int tcsize,
 			       int complsize, int pdlsize, int is_detached, int pos){
   int rc;
@@ -710,35 +787,29 @@ static int xsb_thread_create_1(th_context *th, Cell goal, int glsize, int tcsize
   init_machine(new_th_ctxt,glsize,tcsize,complsize,pdlsize);
   new_th_ctxt->_reg[1] = copy_term_from_thread(new_th_ctxt, th, goal);
   new_th_ctxt->tid = (Thread_T)Id;
-  new_th_ctxt->enable_cancel = FALSE;
-  new_th_ctxt->to_be_cancelled = FALSE;
-  new_th_ctxt->cond_var_ptr = NULL;
-  if (is_detached) { /* set detached */
+  /* A detached worker can exit before pthread_create returns. Publish its
+   * pthread id and validity while holding the lock used by worker startup
+   * and exit, so the creator cannot revive an already recycled slot. */
+  pthread_mutex_lock(&th_mutex);
+  if (lifetime_audit_fail(".xsb-fail-native-create")) rc = EAGAIN;
+  else if (is_detached) { /* set detached */
     rc = pthread_create(thr, &detached_attr_gl, &xsb_thread_run, 
 			 (void *)new_th_ctxt );
   }
   else {
     rc = pthread_create(thr, &normal_attr_gl, &xsb_thread_run, (void *)new_th_ctxt );
   }
-  th_vec[pos].valid = TRUE;
-
-   // printf("creating %p %p\n",thr,th_vec[pos].tid);
-  if (rc == EAGAIN) {
-    decrement_thread_nums;
+  if (rc == 0) th_vec[pos].valid = TRUE;
+  else release_unstarted_slot(th, pos);
+  pthread_mutex_unlock(&th_mutex);
+  if (rc != 0) {
     cleanup_thread_structures(new_th_ctxt);
-    th_delete(pos);
-    mem_dealloc(new_th_ctxt,sizeof(th_context),THREAD_SPACE);
-    xsb_resource_error(th,"system threads","xsb_thread_create",2);
-  } else {
-    if (rc != 0) {
-      decrement_thread_nums;
-      cleanup_thread_structures(new_th_ctxt);
-      th_delete(pos);
-      mem_dealloc(new_th_ctxt,sizeof(th_context),THREAD_SPACE);
+    mem_dealloc(new_th_ctxt, sizeof(th_context), THREAD_SPACE);
+    if (rc == EAGAIN)
+      xsb_resource_error(th,"system threads","xsb_thread_create",2);
+    else
       xsb_abort("[THREAD] Failure to create thread: error %d\n",rc);
-    }
   }
-
   return rc;
 }  /* xsb_thread_create */
 
@@ -763,6 +834,7 @@ int call_conv xsb_ccall_thread_create(th_context *th,th_context **thread_return)
   pthread_t *thr;
   Integer id, pos;
 
+  *thread_return = NULL;
   new_th_ctxt = mem_alloc(sizeof(th_context),THREAD_SPACE);
 
   pthread_mutex_lock( &th_mutex );
@@ -770,10 +842,17 @@ int call_conv xsb_ccall_thread_create(th_context *th,th_context **thread_return)
   id = pos = th_new( new_th_ctxt, 0, 0 );
   if (pos < 0) 
   {     pthread_mutex_unlock( &th_mutex );
+        mem_dealloc(new_th_ctxt,sizeof(th_context),THREAD_SPACE);
         xsb_resource_error(CTXTc "threads","thread_create",3);
   }
+  th_vec[pos].join_reserved = TRUE;
   flags[NUM_THREADS]++;
   max_threads_sofar = xsb_max( max_threads_sofar, flags[NUM_THREADS] );
+
+  /* C-callable workers need both queues initialized explicitly. PThreads4W
+   * requires an initialized mutex, and zero-filled storage is not portable. */
+  init_message_queue(&mq_table[pos], MQ_CHECK_FLAGS);
+  init_message_queue(&mq_table[pos+max_threads_glc], MQ_CHECK_FLAGS);
 
   pthread_mutex_unlock( &th_mutex );
 
@@ -784,9 +863,6 @@ int call_conv xsb_ccall_thread_create(th_context *th,th_context **thread_return)
   copy_pflags(new_th_ctxt, th);
 
   init_machine(new_th_ctxt,0,0,0,0);
-  new_th_ctxt->enable_cancel = FALSE;
-  new_th_ctxt->to_be_cancelled = FALSE;
-  new_th_ctxt->cond_var_ptr = NULL;
 
   SET_THREAD_INCARN(id, th_vec[pos].incarn );
   new_th_ctxt->tid = (Thread_T)id;
@@ -797,25 +873,60 @@ int call_conv xsb_ccall_thread_create(th_context *th,th_context **thread_return)
   pthread_mutex_init( &new_th_ctxt->_xsb_query_mut, NULL );
   new_th_ctxt->_xsb_inquery = 0;
 
-  *thread_return = new_th_ctxt;
+  new_th_ctxt->c_callable_worker = TRUE;
 
   thr = &th_vec[pos].tid;
-  rc = pthread_create(thr, &normal_attr_gl, &ccall_xsb_thread_run, (void *)new_th_ctxt );
-  th_vec[pos].valid = TRUE;
-
-  if (rc == EAGAIN) {
-    xsb_resource_error(th,"system threads","xsb_thread_create",2);
-  } else {
-    if (rc != 0) 
-      xsb_abort("[THREAD] Failure to create thread: error %d\n",rc);
+  pthread_mutex_lock(&th_mutex);
+  if (lifetime_audit_fail(".xsb-fail-native-create")) rc = EAGAIN;
+  else rc = pthread_create(thr, &normal_attr_gl, &ccall_xsb_thread_run, new_th_ctxt);
+  if (rc == 0) th_vec[pos].valid = TRUE;
+  else release_unstarted_slot(th, pos);
+  pthread_mutex_unlock(&th_mutex);
+  if (rc != 0) {
+    pthread_mutex_unlock(&new_th_ctxt->_xsb_synch_mut);
+    destroy_ccall_sync(new_th_ctxt);
+    cleanup_thread_structures(new_th_ctxt);
+    mem_dealloc(new_th_ctxt, sizeof(th_context), THREAD_SPACE);
+    return rc;
   }
-
+  *thread_return = new_th_ctxt;
   while (XSB_IN_Prolog == new_th_ctxt->_xsb_ready)
 	pthread_cond_wait( &new_th_ctxt->_xsb_done_cond, 
 			   &new_th_ctxt->_xsb_synch_mut  );
   pthread_mutex_unlock( &new_th_ctxt->_xsb_synch_mut );
   return rc;
-}  /* xsb_thread_create */
+}
+
+/* The worker releases its private state in XSB_THREAD_EXIT. The C caller
+ * joins it here, then releases the slot and frees the synchronization
+ * objects and context after the worker has stopped. */
+int call_conv xsb_ccall_thread_reclaim(th_context *th)
+{
+  Integer pos = THREAD_ENTRY(th->tid);
+  pthread_t_p tid;
+  void *status;
+  int rc;
+
+  pthread_mutex_lock(&th_mutex);
+  SYS_MUTEX_INCR(MUTEX_THREADS);
+  tid = th_get((Integer)(size_t)th->tid);
+  pthread_mutex_unlock(&th_mutex);
+  if (tid == (pthread_t_p)0)
+    return ESRCH;
+
+  rc = pthread_join(P_PTHREAD_T, &status);
+  if (rc != 0)
+    return rc;
+
+  pthread_mutex_lock(&th_mutex);
+  SYS_MUTEX_INCR(MUTEX_THREADS);
+  th_delete(pos);
+  pthread_mutex_unlock(&th_mutex);
+
+  destroy_ccall_sync(th);
+  mem_dealloc(th, sizeof(th_context), THREAD_SPACE);
+  return 0;
+}
 
 /*-------------------------------------------------------------------------*/
 /* System Initialization Stuff */
@@ -873,16 +984,21 @@ static void initialize_system_mutexes( void )
 #endif
 
 	pthread_mutex_init( &completing_mut, &attr_std );
+	/* PThreads4W does not materialize a static condition on broadcast.
+	 * Initialize this once, before workers run: otherwise the first rare
+	 * detach/exit wait adds three native handles after a quiescent baseline. */
+	if (pthread_cond_init(&th_exit_cond, NULL))
+	  xsb_initialization_exit("Cannot initialize thread exit condition");
 /*	pthread_cond_init( &completing_cond, NULL );*/
 }
 
-/*-------------------------------------------------------------------------*/
 void init_system_mutexes(void)
 {
   static pthread_once_t initialized = PTHREAD_ONCE_INIT;
   pthread_once(&initialized, initialize_system_mutexes);
 }
 
+/*-------------------------------------------------------------------------*/
 /* Routines for dynamic user mutexes. It may at first seem strange to
    have MUTEX_DYNMUT guard the creation and deletion of mutexes, but
    since the mutexes are held in a doubly linked list that is
@@ -894,14 +1010,19 @@ void init_system_mutexes(void)
    at some point.  */
 void print_mutex_use() {
   int i;
+  int counts[MAX_SYS_MUTEXES];
+
+  pthread_mutex_lock(&system_mutex_record_mut);
+  for (i = 0; i < MAX_SYS_MUTEXES; i++) {
+    counts[i] = sys_mut[i].num_locks;
+    sys_mut[i].num_locks = 0;
+  }
+  pthread_mutex_unlock(&system_mutex_record_mut);
 
   printf("Mutexes used since last statistics:\n");
   for (i = 0; i < MAX_SYS_MUTEXES; i++) {
-    if (sys_mut[i].num_locks > 0) 
-      printf("Mutex %s (%d): %d\n",mutex_names[i],i,sys_mut[i].num_locks);
-  }
-  for (i = 0; i < MAX_SYS_MUTEXES; i++) {
-    sys_mut[i].num_locks = 0;
+    if (counts[i] > 0)
+      printf("Mutex %s (%d): %d\n",mutex_names[i],i,counts[i]);
   }
 }
 
@@ -990,20 +1111,27 @@ void release_held_mutexes(CTXTdecl) {
   while (th->loader_lock_depth) loader_unlock(CTXT);
 
   //  printf("releasing held mutexes\n");
-  for( i = 0; i <=  LAST_REC_MUTEX ; i++ ) {
+  pthread_mutex_lock(&system_mutex_record_mut);
+  for( i = 0; i < MAX_SYS_MUTEXES ; i++ ) {
     if ( MUTARRAY_OWNER(i) == xsb_thread_id) {
-      pthread_mutex_unlock( MUTARRAY_MUTEX(i));
+      while (sys_mut[i].owner_depth > 0) {
+        sys_mut[i].owner_depth--;
+        pthread_mutex_unlock(MUTARRAY_MUTEX(i));
+      }
+      MUTARRAY_OWNER(i) = -1;
     }
   }
-  for( i = LAST_REC_MUTEX + 1 ; i < MAX_SYS_MUTEXES ; i++ ) {
-    if ( MUTARRAY_OWNER(i) == xsb_thread_id) {
-      pthread_mutex_unlock( MUTARRAY_MUTEX(i));
-    }
-    pthread_mutex_unlock( MUTARRAY_MUTEX(i));
+  pthread_mutex_unlock(&system_mutex_record_mut);
+  for( i = 0; i < MAX_OPEN_FILES; i++ ) {
+    int owned;
+    pthread_mutex_lock(&open_files_owner_mutex);
+    owned = OPENFILES_MUTEX_OWNER(i) == xsb_thread_id;
+    if (owned)
+      OPENFILES_MUTEX_OWNER(i) = -1;
+    pthread_mutex_unlock(&open_files_owner_mutex);
+    if (owned)
+      pthread_mutex_unlock(OPENFILES_MUTEX(i));
   }
-  for( i = 0; i < MAX_OPEN_FILES; i++ )
-	if( OPENFILES_MUTEX_OWNER(i) == xsb_thread_id )
-		pthread_mutex_unlock(OPENFILES_MUTEX(i));
 
   mutex_unlock_all(CTXT);
 }
@@ -1011,9 +1139,11 @@ void release_held_mutexes(CTXTdecl) {
 void close_str(CTXTdecl)
 {
   int i;
+  SYS_MUTEX_LOCK(MUTEX_IO);
   for( i = 0; i < MAXIOSTRS; i++ )
 	if( iostrs[i] && iostrs[i]->owner == xsb_thread_id )
 		strclose( iostrdecode(i) );
+  SYS_MUTEX_UNLOCK(MUTEX_IO);
 }
 
 //void tripwire_interrupt(char * tripwire_call) {
@@ -1092,24 +1222,11 @@ void check_deleted( th_context *th, int id, XSB_MQ_Ptr q, op_type op )
 
 /* waiting on message queues */
 /* returns TRUE if thread was signaled */
-int wait_on_queue( th_context *th, XSB_MQ_Ptr q, op_type send )
+static int wait_on_queue(th_context *th, XSB_MQ_Ptr q, op_type op)
 {
   int status;
-  pthread_cond_t * cond_var;
-  char *pred;
-  Integer iq;
-
-	if( send == MESG_SEND )
-	{
-		cond_var = &q->mq_has_free_cells;
-		pred = "thread_send_message";
-		
-	}
-	else
-	{
-		cond_var = &q->mq_has_messages;
-		pred = "thread_get_message";
-	}
+  int queue_id = q->id;
+  pthread_cond_t *cond_var = op == MESG_RECV ? &q->mq_has_messages : &q->mq_has_free_cells;
 
 	queue_audit_pause(q,3);
 	q->n_threads++;
@@ -1130,7 +1247,7 @@ int wait_on_queue( th_context *th, XSB_MQ_Ptr q, op_type send )
 	}
         th->cond_var_ptr = NULL;
 	pthread_mutex_unlock(&queue_wait_mutex);
-	q->n_threads--;
+	if (q->id == queue_id) q->n_threads--;
 
 	/* check for thread interrupt */
 	if( XSB_ASYNINT_LOAD(asynint_val) & THREADINT_MARK )
@@ -1138,24 +1255,27 @@ int wait_on_queue( th_context *th, XSB_MQ_Ptr q, op_type send )
 	  //	  	  printf("warning! Thread signal\n");
           /* Snapshot before unlocking: other waiters mutate this packed word,
            * and the queue may be reclaimed/reused as soon as we let it go. */
-          int reclaim_queue = q->deleted && q->n_threads == 0;
+          int reclaim_queue = PUBLIC_MQ(q) && q->id == queue_id && q->deleted && q->n_threads == 0;
 	  q->mutex_owner = -1;
 	  pthread_mutex_unlock( &q->mq_mutex );
 	  if (reclaim_queue) queue_dealloc(q);
 	  return TRUE;
 	}
-	if( q->deleted )
+	if( q->id != queue_id || q->deleted )
 	{
 	  //	  printf("queue %d deleted\n",q-mq_table);
 		q->mutex_owner = -1;
-		if( q->n_threads == 0 )
+		if( PUBLIC_MQ(q) && q->id == queue_id && q->n_threads == 0 )
 		{	pthread_mutex_unlock( &q->mq_mutex );
 			queue_dealloc( q );
 		}
 		else
 			pthread_mutex_unlock( &q->mq_mutex );
-  		iq = makeint((Integer)(q)); 
-		xsb_existence_error( th, "message queue", iq, pred, 2, 2 );
+		if (op == MESG_SIGNAL)
+                  xsb_existence_error(th, "thread", reg[2], "thread_signal", 2, 1);
+                else
+                  xsb_existence_error(th, "message queue", makeint(queue_id),
+                                      op == MESG_SEND ? "thread_send_message" : "thread_get_message", 2, 2);
 	}
 	queue_operation_begin(th);
 	return FALSE;
@@ -1195,6 +1315,18 @@ extern void abolish_shared_tables(CTXTdecl);
 extern void abolish_all_private_tables(CTXTdecl);
 extern void abolish_all_shared_tables(CTXTdecl);
 
+int xsb_thread_interrupt_pending(CTXTdecl) {
+#ifdef MULTI_THREAD
+  int pending;
+  pthread_mutex_lock(&th_mutex);
+  pending = (XSB_ASYNINT_LOAD(asynint_val) & THREADINT_MARK) != 0;
+  pthread_mutex_unlock(&th_mutex);
+  return pending;
+#else
+  return 0;
+#endif
+}
+
 xsbBool xsb_thread_request( CTXTdecl ) 
 {
 	Integer request_num = ptoc_int(CTXTc 1);
@@ -1220,89 +1352,88 @@ xsbBool xsb_thread_request( CTXTdecl )
 	  break;
 
 	case XSB_THREAD_EXIT: {
+	  int c_callable_worker = th->c_callable_worker;
           loader_release_initializations(CTXT);
-	  int retract_aliases = 0;
 
 	  //	  printf("thread exiting %d\n",xsb_thread_entry);
 	  rval = iso_ptoc_int(CTXTc 2, "thread_exit/1" );
 	  release_held_mutexes(CTXT);
+          /* Dynamic wrappers own TIFs that still need the table and WFS pools. */
+          release_private_dynamic_resources(CTXT);
 	  release_private_tabling_resources(CTXT);
 	  abolish_private_wfs_space(CTXT);
-	  release_private_dynamic_resources(CTXT);
 	  findall_clean_all(CTXT);
 	  close_str(CTXT);
+	  /* Give each registered native cleanup three attempts before passing
+             the remaining registrations to the main thread for shutdown. */
+          {
+            int pass, pending = 1;
+            for (pass = 0; pass < XSB_WORKER_CLEANUP_PASSES && pending; pass++)
+              pending = xsb_run_native_cleanups(CTXT);
+            if (pending) {
+              xsb_transfer_native_cleanups(th, main_thread_gl);
+              xsb_warn(CTXTc "Worker retirement transferred pending native cleanups "
+                       "to the main engine for retry at shutdown.");
+            }
+          }
 	  cleanup_thread_structures(CTXT);
-	  pthread_mutex_lock( &th_mutex );
-     SYS_MUTEX_INCR( MUTEX_THREADS );
-     tid = th->tid;
-     i = THREAD_ENTRY(tid);
-	  th_vec[i].ctxt = NULL;
-	  destroy_message_queue(CTXTc THREAD_ENTRY(i));			/* destory private mq */
-	  destroy_message_queue(CTXTc THREAD_ENTRY(i)+max_threads_glc); /* destroy signal mq */
-	  if( i >= 0 ) {
-	    if ( th_vec[i].detached ) {
-	      if (th_vec[i].aliased) 
-		retract_aliases = 1;
-	      th_delete(i);
-	    }
-	    else {
-	      th_vec[i].exited = TRUE;
-	      th_vec[i].status = rval;
-	    }
-	  }
-	if (C_CALLING_XSB != xsb_mode)	// We are going to need this, the C side can dispose of it
-		  mem_dealloc(th,sizeof(th_context),THREAD_SPACE);
-	  pthread_mutex_unlock( &th_mutex );
-	  if( i == -1 )
-		xsb_abort("[THREAD] Couldn't find thread in thread table!");
-	  flags[NUM_THREADS]--;
-	  
-	if (C_CALLING_XSB == xsb_mode)
-		{					// Let the C side finish up
-      xsb_ready = XSB_IN_C;
-      xsb_unlock_mutex(&xsb_synch_mut, "XSB_THREAD_EXIT", __FILE__, __LINE__);
-      (void)xsb_cond_signal(&xsb_done_cond, "XSB_THREAD_EXIT", __FILE__, __LINE__);
-		}
-	  //	  printf("thread %ld is exiting\n",pthread_self());
-	  pthread_exit((void *) rval );
-		ctop_int(CTXTc 3,retract_aliases);
-	  rc = 0 ; /* keep compiler happy */
-	  break;
-	}
+          pthread_mutex_lock(&th_mutex);
+          SYS_MUTEX_INCR(MUTEX_THREADS);
+          i = THREAD_ENTRY(th->tid);
+          th_vec[i].ctxt = NULL;
+          destroy_message_queue(CTXTc i);
+          destroy_message_queue(CTXTc i + max_threads_glc);
+          if (th_vec[i].detached) {
+            th_delete(i);
+          } else {
+            th_vec[i].exited = TRUE;
+            th_vec[i].status = rval;
+          }
+          pthread_cond_broadcast(&th_exit_cond);
+          flags[NUM_THREADS]--;
+          pthread_mutex_unlock(&th_mutex);
 
-	  /* TLS: replaced thread_free_tab_blks() by
-	     thread_free_private_tabling_resources, which sets
-	     appropriate tifs to 0, but doesn't use
-	     delete_predicate_table -- rather it deallocates the
-	     structure managers directly.  */
+          if (c_callable_worker) {
+            xsb_ready = XSB_IN_C;
+            (void)xsb_cond_signal(&xsb_done_cond, "XSB_THREAD_EXIT", __FILE__, __LINE__);
+            xsb_unlock_mutex(&xsb_synch_mut, "XSB_THREAD_EXIT", __FILE__, __LINE__);
+          } else {
+            mem_dealloc(th, sizeof(th_context), THREAD_SPACE);
+          }
+          pthread_exit((void *)rval);
+          break;
+        }
 
-	case XSB_THREAD_JOIN: {
+        case XSB_THREAD_JOIN: {
 	  id = iso_ptoc_int( CTXTc 2 ,"thread_join/[1,2]");
           iso_check_var(th, 3,"thread_join/[1,1]"); 
 	  pthread_mutex_lock( &th_mutex );
           SYS_MUTEX_INCR( MUTEX_THREADS );
-	  tid = th_get( id );
-	  pthread_mutex_unlock( &th_mutex );
-	  if( tid == (pthread_t_p)0 )
-	    xsb_existence_error(CTXTc "thread",reg[2],"xsb_thread_join",1,1); 
-	  rc = pthread_join(P_PTHREAD_T, (void **)&rval );
-	  if (rc != 0) {
-	    if (rc == EINVAL) { /* pthread found, but not joinable */
-	      xsb_permission_error(CTXTc "thread_join","non-joinable thread",
-				   reg[2],"thread_join",1); 
-	    } else {
-	      if (rc == ESRCH)  { /* no such pthread found */
-		xsb_existence_error(CTXTc "thread",reg[2],
-				    "thread_join",1,1); 
-	      }
-	    }
-	  }
-
-	  ctop_int( CTXTc 4, th_vec[THREAD_ENTRY(id)].aliased);
-	  pthread_mutex_lock( &th_mutex );
-          SYS_MUTEX_INCR( MUTEX_THREADS );
-	  th_delete(THREAD_ENTRY(id));
-	  pthread_mutex_unlock( &th_mutex );
+	  tid = th_get(id);
+          if (!tid) {
+            pthread_mutex_unlock(&th_mutex);
+            xsb_existence_error(CTXTc "thread",reg[2],"xsb_thread_join",1,1);
+          }
+          i = THREAD_ENTRY(id);
+          if (th_vec[i].detached || th_vec[i].join_reserved) {
+            pthread_mutex_unlock(&th_mutex);
+            xsb_permission_error(CTXTc "thread_join","non-joinable thread",reg[2],"thread_join",1);
+          }
+          th_vec[i].join_reserved = TRUE;
+          pthread_mutex_unlock(&th_mutex);
+          rc = pthread_join(P_PTHREAD_T, (void **)&rval);
+          pthread_mutex_lock(&th_mutex);
+          if (rc != 0) {
+            th_vec[i].join_reserved = FALSE;
+            pthread_mutex_unlock(&th_mutex);
+            if (rc == ESRCH)
+              xsb_existence_error(CTXTc "thread",reg[2],"thread_join",1,1);
+            else
+              xsb_permission_error(CTXTc "thread_join","non-joinable thread",reg[2],"thread_join",1);
+          }
+          ctop_int(CTXTc 4, th_vec[i].aliased);
+          th_delete(i);
+          pthread_mutex_unlock(&th_mutex);
 	  ctop_int( CTXTc 3, rval );
 	  break;
 	}
@@ -1310,36 +1441,52 @@ xsbBool xsb_thread_request( CTXTdecl )
 	case XSB_THREAD_DETACH: {
 	  int retract_aliases = 0;
 	  int retract_exitball = 0;
+	  Integer detach_id;
+	  int exit_claimed, was_aliased;
 	  
-	  id = iso_ptoc_int( CTXTc 2 ,"thread_detach/1");
+	  detach_id = id = iso_ptoc_int( CTXTc 2 ,"thread_detach/1");
 
 	  pthread_mutex_lock( &th_mutex );
           SYS_MUTEX_INCR( MUTEX_THREADS );
-	  tid = th_get( id );
-	  pthread_mutex_unlock( &th_mutex );
-
-	  if( tid == (pthread_t_p)0 )
-	    xsb_abort("[THREAD] Thread detach - invalid thread id" );
-	  rc = PTHREAD_DETACH( tid );
-	  if (rc == EINVAL) { /* pthread found, but not joinable */
-	    xsb_permission_error(CTXTc "thread_detach","thread",reg[2],"thread_detach",1); 
-	  } else {
-	    if (rc == ESRCH)  { /* no such pthread found */
-	      xsb_existence_error(CTXTc "thread",reg[2], "thread_detach",1,1); 
-	    }
-	  }
-
-	  id = THREAD_ENTRY(id);
-	  pthread_mutex_lock( &th_mutex );
-          SYS_MUTEX_INCR( MUTEX_THREADS );
+	  tid = th_get(id);
+          id = THREAD_ENTRY(id);
+          if (!tid) {
+            pthread_mutex_unlock(&th_mutex);
+            xsb_existence_error(CTXTc "thread",reg[2],"thread_detach",1,1);
+          }
+          rc = (th_vec[id].join_reserved || th_vec[id].detached) ? EINVAL : PTHREAD_DETACH(tid);
+          if (rc != 0) {
+            pthread_mutex_unlock(&th_mutex);
+            if (rc == ESRCH)
+              xsb_existence_error(CTXTc "thread",reg[2],"thread_detach",1,1);
+            else
+              xsb_permission_error(CTXTc "thread_detach","thread",reg[2],"thread_detach",1);
+          }
+          /* The native handle has been detached. Exclude joiners while
+             waiting for a worker that has already chosen joinable exit. */
+          th_vec[id].join_reserved = TRUE;
+	  exit_claimed = th_vec[id].exit_claimed;
+	  was_aliased = th_vec[id].aliased;
 	  if ( th_vec[id].exited ) {
 	    if (th_vec[THREAD_ENTRY(id)].detached == FALSE 
 		&& th_vec[THREAD_ENTRY(id)].aliased == TRUE ) retract_aliases = 1;
 	    if (th_vec[THREAD_ENTRY(id)].status > THREAD_FAILED) retract_exitball = 1;
 	    th_delete(id);
 	  }
-	  else 
-	    th_vec[THREAD_ENTRY(id)].detached = TRUE;
+	  else {
+	    if (exit_claimed) {
+	      /* The worker chose the joinable exit path before this detach.
+	       * Keep the slot joinable while it finishes that path. Otherwise
+	       * XSB_THREAD_EXIT could recycle the slot before the alias and
+	       * exit ball are removed. The wait releases th_mutex. */
+	      while (VALID_THREAD(detach_id) && !th_vec[id].exited)
+		pthread_cond_wait(&th_exit_cond, &th_mutex);
+	      if (VALID_THREAD(detach_id)) th_delete(id);
+	      retract_aliases = was_aliased;
+	      retract_exitball = 1;
+	    }
+	    else th_vec[id].detached = TRUE;
+	  }
 	  pthread_mutex_unlock( &th_mutex );
 
 	  ctop_int(CTXTc 3,retract_aliases);
@@ -1411,13 +1558,23 @@ xsbBool xsb_thread_request( CTXTdecl )
 	  fprintf( stddbg, "S LOCK(%" Intfmt ")\n", (Integer)id );
 #endif
 	  rc = id == MUTEX_LOAD_UNDEF ? loader_lock(CTXT) : pthread_mutex_lock(MUTARRAY_MUTEX(id));
+	  if (rc == 0 && id != MUTEX_LOAD_UNDEF)
+	    system_mutex_lock_record(id, xsb_thread_id);
 #ifdef DEBUG_MUTEXES
 	  fprintf( stddbg, "RC=%" Intfmt "\n", (Integer)rc );
 #endif
 	  break;
 	case XSB_SYS_MUTEX_UNLOCK:
 	  id = ptoc_int(CTXTc 2);
-	  rc = id == MUTEX_LOAD_UNDEF ? loader_unlock(CTXT) : pthread_mutex_unlock(MUTARRAY_MUTEX(id));
+	  if (id == MUTEX_LOAD_UNDEF) {
+            rc = loader_unlock(CTXT);
+          } else {
+            pthread_mutex_lock(&system_mutex_record_mut);
+            rc = pthread_mutex_unlock(MUTARRAY_MUTEX(id));
+            if (rc == 0 && --sys_mut[id].owner_depth == 0)
+              sys_mut[id].owner = -1;
+            pthread_mutex_unlock(&system_mutex_record_mut);
+          }
 	  break;
 
 	case XSB_ENSURE_ONE_THREAD:
@@ -1437,22 +1594,33 @@ xsbBool xsb_thread_request( CTXTdecl )
 
 	case XSB_SHOW_MUTEXES: 
 	  printf("mutex owners\n");
+	  pthread_mutex_lock(&system_mutex_record_mut);
 	  for (i = 0; i < MAX_SYS_MUTEXES; i++) {
 	    if (sys_mut[i].owner > 0) 
 	      printf("Mutex %s (%d): %d\n",mutex_names[i],i,(int)sys_mut[i].owner);
 	  }
+	  pthread_mutex_unlock(&system_mutex_record_mut);
 	  rc = 0;
 	  break;
 
 	  /* TLS: XSB_FIRST_THREAD_PROPERTY, XSB_NEXT_THREAD_PROPERTY
 	     are used when backtracking through threads. */
-	case XSB_THREAD_PROPERTY: 
-	  i = iso_ptoc_int(CTXTc 2,"thread_property/2");
-	  if( !VALID_THREAD(i) )
+	case XSB_THREAD_PROPERTY: {
+          Integer property_id;
+          int detached, status;
+          property_id = iso_ptoc_int(CTXTc 2,"thread_property/2");
+	  pthread_mutex_lock(&th_mutex);
+	  if( !VALID_THREAD(property_id) ) {
+            pthread_mutex_unlock(&th_mutex);
 	    xsb_existence_error(th, "thread", reg[2], "thread_property", 1,1);
-	  ctop_int(CTXTc 3, th_vec[ THREAD_ENTRY(i) ].detached);
-	  ctop_int(CTXTc 4, th_vec[ THREAD_ENTRY(i) ].status);
+          }
+          detached = th_vec[THREAD_ENTRY(property_id)].detached;
+          status = th_vec[THREAD_ENTRY(property_id)].status;
+          pthread_mutex_unlock(&th_mutex);
+	  ctop_int(CTXTc 3, detached);
+	  ctop_int(CTXTc 4, status);
 	  break;
+        }
 
 	  /* If all goes well, the cancelled thread will execute
 	     '_$thread_int/2, by checking THREADINT_MARK */
@@ -1499,7 +1667,7 @@ xsbBool xsb_thread_request( CTXTdecl )
 	      break;
 	    /* Keep mq_mutex through wait registration to avoid losing a dequeue. */
 	    pthread_mutex_unlock(&th_mutex);
-	    if (wait_on_queue(th,queue,MESG_SEND)) {
+	    if (wait_on_queue(th,queue,MESG_SIGNAL)) {
 	      ctop_int(CTXTc 4,1);
 	      return TRUE;
 	    }
@@ -1865,6 +2033,8 @@ case THREAD_ACCEPT_MESSAGE: {
 
         case XSB_CHECK_ALIASES_ON_EXIT: {
 	  int i = THREAD_ENTRY( th->tid );
+	  pthread_mutex_lock(&th_mutex);
+	  th_vec[i].exit_claimed = TRUE;
 	  if (th_vec[i].detached && th_vec[i].aliased)
 	    ctop_int(CTXTc 2,1);
 	  else 
@@ -1873,14 +2043,22 @@ case THREAD_ACCEPT_MESSAGE: {
 	    ctop_int(CTXTc 3,1);
 	  else 
 	    ctop_int(CTXTc 3,0);
+	  pthread_mutex_unlock(&th_mutex);
 	  break;
 	}
 
-	case XSB_RECLAIM_THREAD_SETUP:
-	    decrement_thread_nums;
-	    th_delete(ptoc_int(CTXTc 2));
+	case XSB_RECLAIM_THREAD_SETUP: {
+	    int pos = THREAD_ENTRY(ptoc_int(CTXTc 2));
+	    th_context *reserved;
+	    pthread_mutex_lock(&th_mutex);
+	    SYS_MUTEX_INCR(MUTEX_THREADS);
+	    reserved = th_vec[pos].ctxt;
+	    release_unstarted_slot(th, pos);
+	    pthread_mutex_unlock(&th_mutex);
+	    mem_dealloc(reserved,sizeof(th_context),THREAD_SPACE);
 	    rc = 0;
 	    break;
+	}
 
 	case THREAD_ENABLE_CANCEL:
 	    pthread_mutex_lock(&queue_wait_mutex);
@@ -1962,38 +2140,53 @@ case THREAD_ACCEPT_MESSAGE: {
 
 	case XSB_FIRST_THREAD_PROPERTY: {
 	  int tid;
-	  int id;
+          int id = 0, detached, status;
+          pthread_mutex_lock(&th_mutex);
 	  if (th_first_thread != NULL) {
 	    tid = (int) (th_first_thread - &th_vec[0]);
 	    SET_THREAD_INCARN(tid,th_first_thread->incarn);
-	    ctop_int(CTXTc 2, tid);
-	    ctop_int(CTXTc 3, th_first_thread -> detached);
-	    ctop_int(CTXTc 4, th_first_thread -> status);
+            detached = th_first_thread->detached;
+            status = th_first_thread->status;
 	    if (th_first_thread -> next_entry) {
 	      id = (th_first_thread-> next_entry) - (&th_vec[0]);
 	      SET_THREAD_INCARN(id,th_vec[id].incarn);
-	      ctop_int(CTXTc 5, id);
 	    }
-	    else ctop_int(CTXTc 5, 0);
 	  }
-	  else return FALSE;
+          else {
+            pthread_mutex_unlock(&th_mutex);
+            return FALSE;
+          }
+          pthread_mutex_unlock(&th_mutex);
+          ctop_int(CTXTc 2, tid);
+          ctop_int(CTXTc 3, detached);
+          ctop_int(CTXTc 4, status);
+          ctop_int(CTXTc 5, id);
 	  break;
 	}
 
 	  /* On input, 2 is a tid w. incarn.  Need to return incarned tid,
 	     property, as well as a pointer to the next.*/
 	case XSB_NEXT_THREAD_PROPERTY: {
-	  int tid = ptoc_int(CTXTc 2);
-	  int index = THREAD_ENTRY(tid);
-	  int next_index;
-	  ctop_int(CTXTc 3, th_vec[index].detached);
-	  ctop_int(CTXTc 4, th_vec[index].status);
+          Integer tid = iso_ptoc_int(CTXTc 2,"thread_property/2");
+          int index = THREAD_ENTRY(tid);
+          int next_index = 0, detached, status;
+          pthread_mutex_lock(&th_mutex);
+          /* Enumeration can outlive an entry. Never follow its free-list
+             link or return the properties of a replacement incarnation. */
+          if (!VALID_THREAD(tid)) {
+            pthread_mutex_unlock(&th_mutex);
+            return FALSE;
+          }
+          detached = th_vec[index].detached;
+          status = th_vec[index].status;
 	  if (th_vec[index].next_entry) {
 	    next_index = (th_vec[index].next_entry - (&th_vec[0]));
 	    SET_THREAD_INCARN(next_index,th_vec[next_index].incarn);
-	    ctop_int(CTXTc 5, next_index);
 	  }
-	  else ctop_int(CTXTc 5, 0);
+          pthread_mutex_unlock(&th_mutex);
+          ctop_int(CTXTc 3, detached);
+          ctop_int(CTXTc 4, status);
+          ctop_int(CTXTc 5, next_index);
 	  break;
 	}
 
@@ -2005,7 +2198,9 @@ case THREAD_ACCEPT_MESSAGE: {
 
 	  rval = iso_ptoc_int(CTXTc 2, "thread_exit/1" );
           i = THREAD_ENTRY( th->tid );
+          pthread_mutex_lock(&th_mutex);
 	  th_vec[i].status = rval;
+          pthread_mutex_unlock(&th_mutex);
 	  rc = 0 ; /* keep compiler happy */
 	  break;
 	}

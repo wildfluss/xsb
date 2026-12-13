@@ -209,6 +209,15 @@ struct th_context
   CPtr _root_address;
 
   byte *_biarg;  /* builtin argument indexes */
+  /* Interrupt chain root cells: live outside the trimmable heap so heap
+     trims, GC relocation and the GC's heap-top placeholder cannot clobber
+     them.  _int_chain[0]/[1] are the head/tail cells' CONTENTS (the chain
+     pointers, or self-references when the chain is empty); their addresses
+     are stable for the thread's lifetime.  _int_chain_chained holds the
+     slide's CHAIN_BIT bookkeeping for the two cells. */
+  Cell _int_chain[2];
+  int _int_chain_chained;
+
   byte _bioldarg[20];
 
   CPtr _ptcpreg;
@@ -475,6 +484,7 @@ jmp_buf _xsb_abort_fallback_environment;
   /********** cinterf stuff  **********/
   jmp_buf _cinterf_env;
   byte *_current_inst;
+  int c_callable_worker; /* Its C caller owns the final join and context free. */
   volatile int _xsb_inquery;
   volatile int _xsb_ready;
   pthread_cond_t _xsb_started_cond;
@@ -552,7 +562,7 @@ UInteger _slide_top;
 int	_slide_buffering;
 UInteger _slide_buf_size;
 
-int	_gc_offset;
+Integer	_gc_offset;
 CPtr	_gc_scan;
 CPtr	_gc_next;
 
@@ -579,6 +589,11 @@ int         _current_call_node_count_gl;
 int         _total_call_node_count_gl;  
 Cell        _incr_heap_cell_array[500];
 struct hashtable * _incr_hashtable_chain;
+
+/* External solver cleanup */
+/* Append native cleanup state to preserve existing field offsets. */
+struct xsb_native_cleanup *_native_cleanups;
+int _native_cleanup_running;
 
 } ;
 
@@ -865,6 +880,12 @@ struct hashtable * _incr_hashtable_chain;
 #define gc_strings (th->_gc_strings)
 #define  SL_header		(th->_SL_header)
 
+#define int_head_addr		((CPtr)&(th->_int_chain[0]))
+#define int_tail_addr		((CPtr)&(th->_int_chain[1]))
+#define int_head		(th->_int_chain[0])
+#define int_tail		(th->_int_chain[1])
+#define int_chain_chained	(th->_int_chain_chained)
+
 #define  cell_array                         (th->_cell_array)
 #define  var_addr_accum                     (th->_var_addr_accum)
 #define  var_addr_accum_num                 (th->_var_addr_accum_num)
@@ -978,4 +999,13 @@ extern xsbBucket *search_bucket(Cell name, xsbHashTable *tbl,
 				enum xsbHashSearchOp search_op);
 #endif
 
+
+#ifndef MULTI_THREAD
+extern Cell int_chain[2];
+extern int int_chain_chained;
+#define int_head_addr (&int_chain[0])
+#define int_tail_addr (&int_chain[1])
+#define int_head int_chain[0]
+#define int_tail int_chain[1]
+#endif
 #endif /* __CONTEXT_H__ */

@@ -104,6 +104,11 @@ static struct sigaction abrt_act, abrt_oact;
 void (*xsb_default_segfault_handler)(int); /* where the previous value of the
 					     SIGSEGV/SIGBUS handler is saved */
 
+#ifndef MULTI_THREAD
+Cell int_chain[2];
+int int_chain_chained;
+#endif
+
 /*
  * Put an attv interrupt into the interrupt chain. op1 is the related
  * attv, and op2 is the value (see verify_attributes/2).
@@ -114,9 +119,9 @@ void add_interrupt(CTXTdeclc Cell op1, Cell op2) {
   Cell head, tail, temp;
   CPtr addr_head, addr_tail;
 
-  addr_head = (CPtr)glstack.low;
+  addr_head = int_head_addr;
   head = cell(addr_head); // addr of interrupt list
-  addr_tail = (CPtr)glstack.low+1;
+  addr_tail = int_tail_addr;
   tail = cell(addr_tail); // addr of last cons cell of interrupt list
 
   // Build the new list cons pair and the new op-pair cons
@@ -144,12 +149,12 @@ Cell build_interrupt_chain(CTXTdecl) {
   Cell head, tail;
   CPtr addr_head, addr_tail;
 
-  addr_tail = (CPtr)glstack.low+1;
+  addr_tail = int_tail_addr;
   tail = cell(addr_tail); // addr of last cons cell of interrupt list
   bind_nil(clref_val(tail)+1);  // close the tail
 
-  addr_head = (CPtr)glstack.low;
-  head = cell(addr_head);  
+  addr_head = int_head_addr;
+  head = cell(addr_head);
 
   // set intlist back to empty;
   push_pre_image_trail(addr_head,addr_head);
@@ -158,6 +163,17 @@ Cell build_interrupt_chain(CTXTdecl) {
   bld_free(addr_tail);
 
   return(head); // addr of interrupt list
+}
+
+/* Called from untrail2 when an interrupt-chain root is restored on a
+   non-choice-point unwind path: clamp hreg above the restored chain so
+   later allocation cannot clobber it (the choice-point restore path does
+   this via clamp_hreg_to_int_chain; the retract/findall/env-switch unwind
+   paths did not). */
+Cell restore_int_root_value(CTXTdeclc Cell preimage) {
+  if (isnonvar(preimage) && islist(preimage))
+    clamp_hreg_to_chain(CTXTc preimage);
+  return preimage;
 }
 
 

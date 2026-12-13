@@ -85,7 +85,5 @@ int main(int argc, char *argv[])
   xsb(CTXTc XSB_INIT, argc, argv);  /* init xsb */
 
   xsb(CTXTc XSB_EXECUTE, 0, 0);        /* normal execution */
-  xsb(CTXTc XSB_SHUTDOWN, 0, 0);        /* when halts, exit */
-  return 0;
+  return xsb(CTXTc XSB_SHUTDOWN, 0, 0); /* preserve shutdown failure status */
 }
-

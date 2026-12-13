@@ -136,6 +136,7 @@
 #define MUTEX_DELAY		7
 #define MUTEX_SYS_SYSTEM	8      /* recursive prob. not necess */
 #define MUTEX_LOADER            9
+#define MUTEX_INTERN            10
 
 #define LAST_REC_MUTEX		10
 
