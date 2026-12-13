@@ -326,8 +326,8 @@ static void SyntaxError(CTXTdeclc char *description)
 }
 
 #if defined(USE_UNGETC_BUFFER) || defined(USE_GETC_UNGETC_BUFFER)
-int unbuffind = 0;
-int unbuff[10];
+XSB_TOKEN_THREAD_LOCAL int unbuffind = 0;
+XSB_TOKEN_THREAD_LOCAL int unbuff[10];
 
 void unTGetC(int d, FILE *card, STRFILE *instr)
 {
@@ -1432,7 +1432,7 @@ LAB_DECIMAL:          *s++ = c;
                 } else {
 	            token->nextch = c;
 		    token->value = (char *)strbuff;
-		    if (pflags[TOKENIZE_VARIABLES_AS_ATOMS]) token->type = TK_ATOM;
+		    if (pflags[PRIVATE_TOKENIZE_VARIABLES_AS_ATOMS]) token->type = TK_ATOM;
                     else token->type = TK_VAR;
                     return token;
                 }
@@ -1611,7 +1611,7 @@ case deleted ****/
 		*s = 0;
 		token->nextch = lastc;
 		token->value = (char *)strbuff;
-		if (pflags[TOKENIZE_DQ_AS_ATOM]) token->type = TK_ATOM;
+		if (pflags[PRIVATE_TOKENIZE_DQ_AS_ATOM]) token->type = TK_ATOM;
 		else token->type = TK_LIST;
                 return token;
 

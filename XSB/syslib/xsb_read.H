@@ -24,13 +24,17 @@
 */
 
 :- export token_type/2.
-:- export file_read/2, file_read/3.
+:- export file_read/2, file_read/3, file_read/4.
 :- export file_read_foe/3, file_read_fapoe/3.
 :- export vv/2.  %% this is a functor symbol, not a predicate
 %%:- export iso_file_read/3.
 :- export read_tokens/5.
 
 :- import '_$op'/3 from file_op.
+:- import op_type/2,op_priority/1,op_specifier/1 from file_op.
+:- import check_nonvar_list/3,domain_error/4 from error_handler.
+:- import asserta/1,retractall/1,(dynamic)/1 from assert.
+:- import call_cleanup/2,once/1,functor/3 from standard.
 :- import file_put/2 from file_io.
 :- import file_write0/2, file_nl/1 from xsb_writ.
 :- import atom/1, atom_codes/2, repeat/0, '=..'/2, warning/1 from standard.
@@ -38,13 +42,13 @@
 :- import '_$hilog_symbol'/1 from hilogsym.
 :- import term_new/2, term_set_arg/4, 
 	  file_gettoken/5, psc_insert/4, conname/2, 
-	  conpsc/2, term_psc/2, psc_set_prop/2, psc_prop/2
+	  conpsc/2, term_psc/2, psc_set_prop/2, psc_prop/2,stat_flag/2
      from machine.
 :- import banner_control/1 from banner.
 :- import concat_atom/2 from string.
 :- import length/2 from basics.
 :- import xsb_stream_lock/1, xsb_stream_unlock/1 from file_io.
-%%:- import xsb_thread_self/1 from thread.  %% needed for mt?
+:- import xsb_thread_self/1 from thread.
 :- import current_prolog_flag/2 from curr_sym.
 :- import file_put/2, stream_property/2 from file_io.
 :- import length/2, ith/3 from basics.

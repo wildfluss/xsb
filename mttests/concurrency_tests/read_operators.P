@@ -1,0 +1,33 @@
+test :- wave,writeln(read_operators_ok).
+test_long :- repeat_test(8,read_operators:wave),writeln(read_operators_long_ok).
+wave :-
+    (current_op(P,T,scope_op) -> true ; P=0,T=xfy),
+    op(700,xfy,scope_op),
+    syntax_case(1,First),syntax_case(2,Second),
+    call_cleanup(run_workers(2,read_operators:worker(First,Second)),op(P,T,scope_op)).
+worker(First,Second,N) :-
+    repeat_test(20,read_operators:round),
+    (N==1 -> Case=First ; Case=Second),
+    repeat_test(100,read_operators:error_round(Case)).
+syntax_case(N,case(Text,Message)) :-
+    (N==1 -> Text='pair(a b).'
+    ; Text='pair(first,second,third,fourth,fifth sixth,seventh).'),
+    syntax_message(Text,Message).
+error_round(case(Text,Expected)) :-
+    syntax_message(Text,Actual),must(Actual==Expected).
+syntax_message(Text,Message) :-
+    catch(parse_default(Text,_),Error,true),must(nonvar(Error)),
+    must(Error=error(syntax_error(_),context(Message,_))).
+round :-
+    parse('pair(1..3,{one,two}).',[op(500,xfx,'..')],
+          pair('..'(1,3),'{}'((one,two)))),
+    catch(parse('1 scope_op 2 scope_op 3.',[op(500,xfx,scope_op)],_),Error,true),
+    must(nonvar(Error)),must(current_op(700,xfy,scope_op)),
+    parse_default('1 scope_op 2 scope_op 3.',scope_op(1,scope_op(2,3))),
+    catch(parse('x.',[op(1201,xfx,bad)],_),Invalid,true),must(nonvar(Invalid)),
+    parse_default('x.',x).
+parse(Text,Operators,Term) :-
+    open(atom(Text),read,Stream),
+    call_cleanup(file_read(Stream,Term,_,Operators),close(Stream)).
+parse_default(Text,Term) :-
+    open(atom(Text),read,Stream),call_cleanup(file_read(Stream,Term,_),close(Stream)).

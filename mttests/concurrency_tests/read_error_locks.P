@@ -1,0 +1,29 @@
+test :- wave,writeln(read_error_locks_ok).
+test_long :- repeat_test(8,read_error_locks:wave),writeln(read_error_locks_long_ok).
+wave :-
+    message_queue_create(Closed),
+    call_cleanup((run_workers(8,read_error_locks:worker(Closed)),check_closed(8,Closed)),
+                 safe_destroy_queue(Closed)).
+worker(Closed,N) :-
+    path_sysop(tmpfilename,File),
+    call_cleanup(with_file(File,Closed,N),path_sysop(unlink,File)).
+with_file(File,Closed,N) :-
+    open(File,write,Output),
+    call_cleanup(write(Output,'broken(.'),close(Output)),
+    open(File,read,Stream),
+    call_cleanup(read_bad_term(Stream,N),close(Stream)),
+    thread_send_message(Closed,closed(Stream)).
+read_bad_term(Stream,N) :-
+    Mode is N mod 4,
+    read_mode(Mode,Stream).
+read_mode(0,Stream) :-
+    catch(read(Stream,_),error(syntax_error(_),_),Caught=true),must(Caught==true).
+read_mode(1,Stream) :-
+    catch(read_term(Stream,_,[]),error(syntax_error(_),_),Caught=true),must(Caught==true).
+read_mode(2,Stream) :- must(\+ file_read_foe(Stream,_,_)).
+read_mode(3,Stream) :- file_read_fapoe(Stream,End,_),must(End==end_of_file).
+check_closed(0,_) :- !.
+check_closed(N,Closed) :-
+    thread_get_message(Closed,closed(Stream)),
+    must(\+ stream_property(Stream,file_name(_))),
+    Next is N-1,check_closed(Next,Closed).

@@ -1,0 +1,101 @@
+/* Registry errors must neither keep the mutex nor publish partial connections. */
+test_process_resources :- warm_public, wave(32), wave(32), cleanup_probe(fail), cleanup_probe(throw),
+    checked_wave(8), checked_wave(16), checked_wave(32), writeln(socket_process_resources_ok).
+/* Isolate socket lifetime while workers remain alive. The full process/reap
+ * resource check above is retained: its Windows worker-handle leak is blocked. */
+test :- warm_public, live_wave(8), live_wave(16), live_wave(32),
+    cleanup_connections(fail), cleanup_connections(throw), writeln(socket_recovery_ok).
+live_wave(Count) :- call_cleanup(socket_recovery:live_owned(Count),socket_recovery:cleanup).
+live_owned(Count) :- create_queue(Control), create_queue(Gate),
+    start(Count,Control,Gate,Workers), arrivals(Count,Control),
+    live_cases(Workers,Control,Gate), resources(Before),
+    live_rounds(3,Workers,Control,Gate,Before), stop_all(Workers,Gate), !.
+live_rounds(0,_,_,_,_) :- !.
+live_rounds(N,Workers,Control,Gate,Before) :-
+    live_cases(Workers,Control,Gate), resources(After), must(After==Before),
+    M is N-1, live_rounds(M,Workers,Control,Gate,Before).
+live_cases([],Control,_) :- must(\+ thread_peek_message(Control,_)).
+live_cases([worker(N,Name,Sock,_)|Workers],Control,Gate) :-
+    expect_error(socket_recovery:duplicate(Name,Sock)),
+    expect_error(socket_recovery:missing), expect_error(socket_recovery:malformed),
+    expect_error(socket_recovery:improper),
+    socket_set_select(socket_recovery_temporary,[Sock],[],[]),
+    socket_select(socket_recovery_temporary,0,_,_,_,Error), must(Error== -2),
+    socket_select_destroy(socket_recovery_temporary),
+    thread_send_message(Gate,cmd(N,start)), thread_get_message(Control,completed(N)),
+    live_cases(Workers,Control,Gate).
+stop_all([], _).
+stop_all([worker(N,_,_,Id)|Workers],Gate) :-
+    thread_send_message(Gate,cmd(N,stop)), thread_join(Id,Status),
+    retract(owned(worker,Id)), must(Status==true), stop_all(Workers,Gate).
+cleanup_connections(Ending) :- resources(resources(Before,_)),
+    (catch(call_cleanup(socket_recovery:injected(Ending),socket_recovery:cleanup),
+           injected_socket_creation,true) -> true ; true),
+    resources(resources(After,_)), must(After==Before), must(\+ owned(_,_)).
+test_long :- repeat_test(3,socket_recovery:test), writeln(socket_recovery_long_ok).
+:- dynamic owned/2.
+/* Queue synchronization objects persist in the bounded table across reuse.
+ * Initialize the public pool and every rotating worker slot before measuring
+ * OS handles; measured waves still require exact equality, not a tolerance. */
+warm_public :- call_cleanup(socket_recovery:warm_owned,socket_recovery:cleanup).
+warm_owned :- thread_request(58,4,_,_,_,_,Free,_,_), warm_count(Free), !.
+warm_count(0) :- !.
+warm_count(N) :- create_queue(Q), message_queue_destroy(Q), retract(owned(queue,Q)),
+    M is N-1, warm_count(M).
+checked_wave(Count) :- resources(Before), wave(Count), resources(After), must(After==Before).
+wave(Count) :- call_cleanup(socket_recovery:owned_wave(Count),socket_recovery:cleanup).
+owned_wave(Count) :- create_queue(Control), create_queue(Gate),
+    start(Count,Control,Gate,Workers), arrivals(Count,Control),
+    exercise(Workers,Control,Gate), must(\+ thread_peek_message(Control,_)), !.
+create_queue(Q) :- message_queue_create(Q),
+    catch(must(asserta(owned(queue,Q))),E,(message_queue_destroy(Q),throw(E))).
+start(0,_,_,[]) :- !.
+start(N,Control,Gate,[worker(N,Name,Sock,Id)|Workers]) :-
+    concat_atom([socket_recovery_,N],Name),
+    must(socket(Sock,0)),
+    catch(must(asserta(owned(socket,Sock))),E,(socket_close(Sock,_),throw(E))),
+    must(socket_bind(Sock,0,0)), must(socket_listen(Sock,1,0)),
+    socket_set_select(Name,[Sock],[],[]),
+    catch(must(asserta(owned(connection,Name))),E,(socket_select_destroy(Name),throw(E))),
+    must(thread_create(socket_recovery:worker(N,Name,Control,Gate),Id)),
+    catch(must(asserta(owned(worker,Id))),E,(cleanup_workers([Id]),throw(E))),
+    M is N-1, start(M,Control,Gate,Workers).
+arrivals(0,_) :- !.
+arrivals(N,Q) :- thread_get_message(Q,ready(N)), M is N-1, arrivals(M,Q).
+exercise([],_,_).
+exercise([worker(N,Name,Sock,Id)|Workers],Control,Gate) :-
+    expect_error(socket_recovery:duplicate(Name,Sock)),
+    expect_error(socket_recovery:missing),
+    expect_error(socket_recovery:malformed),
+    expect_error(socket_recovery:improper),
+    thread_send_message(Gate,cmd(N,start)), thread_get_message(Control,completed(N)),
+    thread_send_message(Gate,cmd(N,stop)), thread_join(Id,Status), retract(owned(worker,Id)), must(Status==true),
+    exercise(Workers,Control,Gate).
+duplicate(Name,Sock) :- socket_set_select(Name,[Sock],[],[]).
+missing :- socket_select(socket_recovery_missing,0,_,_,_,_).
+malformed :- socket_set_select(socket_recovery_bad,[not_a_descriptor],[],[]).
+improper :- socket_set_select(socket_recovery_bad,[1|not_a_list],[],[]).
+expect_error(Goal) :-
+    catch((call(Goal),throw(socket_error_not_reported(Goal))),error(misc_error,_),true).
+worker(N,Name,Control,Gate) :-
+    thread_send_message(Control,ready(N)), worker_loop(N,Name,Control,Gate).
+worker_loop(N,Name,Control,Gate) :-
+    thread_get_message(Gate,cmd(N,Action)),
+    (Action==stop -> true ; must(Action==start),
+     socket_select(Name,0,_,_,_,Error), must(Error== -2),
+     thread_send_message(Control,completed(N)), worker_loop(N,Name,Control,Gate)).
+cleanup_probe(Ending) :- resources(Before),
+    (catch(call_cleanup(socket_recovery:injected(Ending),socket_recovery:cleanup),
+           injected_socket_creation,true) -> true ; true),
+    resources(After), must(After==Before), must(\+ owned(_,_)).
+injected(Ending) :- create_queue(Control), create_queue(Gate),
+    start(3,Control,Gate,_),
+    (Ending==throw -> throw(injected_socket_creation) ; fail).
+cleanup :- cleanup_kind(worker), cleanup_kind(connection), cleanup_kind(socket), cleanup_kind(queue).
+cleanup_kind(Kind) :-
+    (retract(owned(Kind,Value)) -> dispose(Kind,Value), cleanup_kind(Kind) ; true).
+dispose(worker,Id) :- cleanup_workers([Id]).
+dispose(connection,Name) :- socket_select_destroy(Name).
+dispose(socket,Sock) :- must(socket_close(Sock,0)).
+dispose(queue,Q) :- message_queue_destroy(Q).
+resources(resources(Connections,Handles)) :- socket_request(17,4,_,_,Connections,Handles,_).

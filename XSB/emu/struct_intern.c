@@ -55,6 +55,7 @@
 #include "heap_xsb.h"
 #include "flags_xsb.h"
 #include "struct_intern.h"
+#include "thread_xsb.h"
 
 extern int is_cyclic(CTXTdeclc Cell);
 extern int ground(CTXTdeclc Cell);
@@ -331,7 +332,7 @@ CPtr insert_interned_rec(int reclen, struct hc_block_rec *hc_blk_ptr, CPtr termr
   return hc_term;
 }
 
-DllExport int isinternstr_really(CTXTdeclc prolog_term term) {
+static int isinternstr_really_1(CTXTdeclc prolog_term term) {
   int areaindex, reclen;
   struct intterm_block *intterm_blk_ptr;
   CPtr tptr;
@@ -370,7 +371,7 @@ DllExport int isinternstr_really(CTXTdeclc prolog_term term) {
    struct record.  It returns 0 if the struct record isn't of this
    form */
 
-Cell intern_rec(CTXTdeclc prolog_term term) {
+static Cell intern_rec_1(CTXTdeclc prolog_term term) {
 
   int areaindex, reclen, i, j;
   CPtr hc_term;
@@ -446,7 +447,7 @@ Integer ts_array_len = 0;
 /* caller must ensure enough heap space (term_size(term)*sizeof(Cell))
 since intern_term uses heap for temp space to traverse term bottom up.
 */
-DllExport prolog_term intern_term(CTXTdeclc prolog_term term) {
+static prolog_term intern_term_1(CTXTdeclc prolog_term term) {
   Integer ti = 0;
   Cell arg, newterm, interned_term;
   unsigned int subterm_index;
@@ -454,7 +455,6 @@ DllExport prolog_term intern_term(CTXTdeclc prolog_term term) {
   XSB_Deref(term);
   if (!(islist(term) || isconstr(term))) {return term;}
   if (isinternstr(term)) {return term;}
-  if (is_cyclic(CTXTc term)) {xsb_abort("[intern_term/2] Cannot intern a cyclic term\n");}
 
   if (!ts_array) {
     ts_array = mem_alloc(init_ts_array_len*sizeof(*ts_array),INTERN_SPACE);
@@ -484,7 +484,7 @@ DllExport prolog_term intern_term(CTXTdeclc prolog_term term) {
 	(isconstr(term) && subterm_index > get_arity(get_str_psc(term)))) {
       /* all subterms of this term are interned processed */
       if (ts_array[ti].ground) {
-	interned_term = intern_rec(CTXTc newterm);
+	interned_term = intern_rec_1(CTXTc newterm);
 	hreg = clref_val(newterm);  // reclaim used stack space
 	if (!ti) {
 	  return interned_term;
@@ -545,6 +545,38 @@ DllExport prolog_term intern_term(CTXTdeclc prolog_term term) {
   }
   printf("intern_term: shouldn't happen\n");
   return 0;
+}
+
+/* The scratch traversal and record/hash registries form one transaction.
+ * Serialize the public entry points; a worker must not overwrite another
+ * worker's traversal or publish a partially initialized interned record. */
+DllExport prolog_term intern_term(CTXTdeclc prolog_term term) {
+  prolog_term result;
+  XSB_Deref(term);
+  if (!(islist(term) || isconstr(term)) || isinternstr(term)) return term;
+  /* Validate before taking the registry mutex: a caught input error must
+     not leave the lock held while this engine continues executing. */
+  if (is_cyclic(CTXTc term)) xsb_abort("[intern_term/2] Cannot intern a cyclic term\n");
+  SYS_MUTEX_LOCK(MUTEX_INTERN);
+  result = intern_term_1(CTXTc term);
+  SYS_MUTEX_UNLOCK(MUTEX_INTERN);
+  return result;
+}
+
+Cell intern_rec(CTXTdeclc prolog_term term) {
+  Cell result;
+  SYS_MUTEX_LOCK(MUTEX_INTERN);
+  result = intern_rec_1(CTXTc term);
+  SYS_MUTEX_UNLOCK(MUTEX_INTERN);
+  return result;
+}
+
+DllExport int isinternstr_really(CTXTdeclc prolog_term term) {
+  int result;
+  SYS_MUTEX_LOCK(MUTEX_INTERN);
+  result = isinternstr_really_1(CTXTc term);
+  SYS_MUTEX_UNLOCK(MUTEX_INTERN);
+  return result;
 }
 
 void reclaim_internstr_recs() {

@@ -1390,6 +1390,9 @@ void cleanup_thread_structures(CTXTdecl)
   XSB_StrDestroy(tsgLBuff2);
   XSB_StrDestroy(tsgSBuff1);
   XSB_StrDestroy(tsgSBuff2);
+  XSB_StrDestroy(&th->_string_input);
+  XSB_StrDestroy(&th->_string_subst);
+  XSB_StrDestroy(&th->_string_output);
 
   mem_dealloc(tsgLBuff1,sizeof(VarString),OTHER_SPACE);
   mem_dealloc(tsgLBuff2,sizeof(VarString),OTHER_SPACE);
@@ -1509,6 +1512,12 @@ void init_machine(CTXTdeclc int glsize, int tcpsize,
   XSB_StrInit(tsgSBuff1);
   tsgSBuff2 = (VarString *)mem_alloc(sizeof(VarString),OTHER_SPACE);
   XSB_StrInit(tsgSBuff2);
+#ifdef MULTI_THREAD
+  th->_read_prevpsc = NULL;
+  XSB_StrInit(&th->_string_input);
+  XSB_StrInit(&th->_string_subst);
+  XSB_StrInit(&th->_string_output);
+#endif
 
   /* Allocate Stack Spaces and set Boundary Parameters
      ------------------------------------------------- */

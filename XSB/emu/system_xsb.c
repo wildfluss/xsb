@@ -78,7 +78,7 @@ extern size_t getMemorySize();
 extern char *file_readlink(char *filename);
 extern char *file_realpath(char *filename);
 
-static int xsb_spawn (CTXTdeclc char *prog, char *arg[], int callno,
+static Integer xsb_spawn (CTXTdeclc char *prog, char *arg[], int callno,
 		      int pipe1[], int pipe2[], int pipe3[],
 		      FILE *toprocess_fptr, FILE *fromprocess_fptr,
 		      FILE *fromproc_stderr_fptr);
@@ -93,10 +93,6 @@ static int file_copy(CTXTdeclc char *, char *, char *);
 static int copy_file_chunk(CTXTdeclc FILE *, FILE *, size_t);
 #ifndef WIN_NT
 static char *xreadlink(CTXTdeclc const char *, int *);
-#endif
-#ifdef WIN_NT
-// MK: Not used. Leaving as an example for possible future use
-static BOOL ctrl_C_handler(DWORD dwCtrlType);
 #endif
 
 // TES: taking out the process table
@@ -391,10 +387,10 @@ xsbBool sys_system(CTXTdeclc int callno)
       int ret;
       ret = GetTempPath(MAXPATHLEN,tempdir);
       if (ret > MAXPATHLEN || (ret == 0))
-	xsb_abort(CTXTc "[GET_TMP_FILENAME] Unable to get temporary filename");
+	xsb_abort("[GET_TMP_FILENAME] Unable to get temporary filename");
       ret = GetTempFileName(tempdir,"xsb",0,tempfile);
       if (ret == 0)
-	xsb_abort(CTXTc "[GET_TMP_FILENAME] Unable to get temporary filename");
+	xsb_abort("[GET_TMP_FILENAME] Unable to get temporary filename");
       ctop_string(CTXTc 2,tempfile);
       return TRUE;
     }
@@ -474,7 +470,7 @@ xsbBool sys_system(CTXTdeclc int callno)
        -Pid */
     static int pipe_to_proc[2], pipe_from_proc[2], pipe_from_stderr[2];
     int toproc_stream=-1, fromproc_stream=-1, fromproc_stderr_stream=-1;
-    int pid_or_status;
+    Integer pid_or_status;
     FILE *toprocess_fptr=NULL,
       *fromprocess_fptr=NULL, *fromproc_stderr_fptr=NULL;
     char *params[MAX_SUBPROC_PARAMS+2]; /* one for progname--0th member,
@@ -579,7 +575,7 @@ xsbBool sys_system(CTXTdeclc int callno)
 			      fromproc_stderr_fptr);
       
     if (pid_or_status < 0) {
-      xsb_warn(CTXTc "[%s] Subprocess creation failed, Error: %d, errno: %d, Cmd: %s", callname,pid_or_status,errno,params[0]);
+      xsb_warn(CTXTc "[%s] Subprocess creation failed, Error: %d, errno: %d, Cmd: %s", callname,(int)pid_or_status,errno,params[0]);
       SYS_MUTEX_UNLOCK( MUTEX_SYS_SYSTEM );
       return FALSE;
     }
@@ -666,7 +662,7 @@ xsbBool sys_system(CTXTdeclc int callno)
 
     if (!(isointeger(pid_term)))
       xsb_abort("[PROCESS_STATUS] Arg 1 (process id) must be an integer");
-    pid = (int)oint_val(pid_term);
+    pid = oint_val(pid_term);
 
     if (!isref(status_term))
       xsb_abort("[PROCESS_STATUS] Arg 2 (process status) must be a variable");
@@ -707,7 +703,7 @@ xsbBool sys_system(CTXTdeclc int callno)
 
     if (!(isointeger(pid_term)))
       xsb_abort("[PROCESS_CONTROL] Arg 1 (process id) must be an integer");
-    pid = (int)oint_val(pid_term);
+    pid = oint_val(pid_term);
 
     if (isstring(signal_term) && strcmp(string_val(signal_term), "kill")==0) {
       if (KILL_FAILED(pid)) {
@@ -767,6 +763,119 @@ xsbBool sys_system(CTXTdeclc int callno)
 }
 
 
+#ifdef WIN_NT
+/* Encode the CRT argument rules, including empty arguments and backslashes
+   preceding quotes or the closing quote. No shell interprets this vector. */
+static int windows_process_arguments(char *buffer,size_t capacity,char *argv[]) {
+  size_t used=0,i;
+  for (i=0; argv[i]; i++) {
+    const char *arg=argv[i];
+    size_t slashes;
+    if (used+3 >= capacity) return FALSE;
+    if (i) buffer[used++]=' ';
+    buffer[used++]='"';
+    while (*arg) {
+      slashes=0;
+      while (*arg=='\\') {slashes++;arg++;}
+      if (*arg=='"' || !*arg) slashes*=2;
+      if (*arg=='"') slashes++;
+      if (used+slashes+3 >= capacity) return FALSE;
+      while (slashes > 0) {buffer[used++]='\\';slashes--;}
+      if (*arg) buffer[used++]=*arg++;
+    }
+    buffer[used++]='"';
+  }
+  buffer[used]='\0';
+  return TRUE;
+}
+
+static Integer windows_spawn(CTXTdeclc char *argv[],int callno,
+                            int *input_pipe,int *output_pipe,int *error_pipe,
+                            FILE *input,FILE *output,FILE *error) {
+  STARTUPINFOEXA startup;
+  PROCESS_INFORMATION process;
+  HANDLE inherited[3]={NULL,NULL,NULL};
+  HANDLE self=GetCurrentProcess();
+  SIZE_T attribute_size=0;
+  char command[2*MAX_CMD_LEN+2*(MAX_SUBPROC_PARAMS+2)];
+  char shell_command[MAX_CMD_LEN];
+  const char *command_processor;
+  int sources[3],i,attributes_ready=FALSE,created=FALSE;
+  DWORD code=0;
+  Integer result=SUB_PROC_FAILED;
+  memset(&startup,0,sizeof(startup));
+  memset(&process,0,sizeof(process));
+  startup.StartupInfo.cb=sizeof(startup);
+  sources[0]=input_pipe ? input_pipe[0] : fileno(input ? input : stdin);
+  sources[1]=output_pipe ? output_pipe[1] : fileno(output ? output : stdout);
+  sources[2]=error_pipe ? error_pipe[1] : fileno(error ? error : stderr);
+  if (callno == SPAWN_PROCESS) {
+    if (!windows_process_arguments(command,sizeof(command),argv)) {errno=E2BIG;goto done;}
+  } else {
+    concat_array(CTXTc argv,"",shell_command,sizeof(shell_command));
+    command_processor=getenv("COMSPEC");
+    if (!command_processor) command_processor="cmd.exe";
+    if (snprintf(command,sizeof(command),"\"%s\" /d /s /c \"%s\"",command_processor,shell_command)
+        >= (int)sizeof(command)) {errno=E2BIG;goto done;}
+  }
+  for (i=0; i<3; i++) {
+    HANDLE original=sources[i] < 0 ? INVALID_HANDLE_VALUE : (HANDLE)_get_osfhandle(sources[i]);
+    if (original == INVALID_HANDLE_VALUE) {
+      SECURITY_ATTRIBUTES security={sizeof(SECURITY_ATTRIBUTES),NULL,TRUE};
+      inherited[i]=CreateFileA("NUL",i==0 ? GENERIC_READ : GENERIC_WRITE,
+                              FILE_SHARE_READ|FILE_SHARE_WRITE,&security,OPEN_EXISTING,0,NULL);
+      if (inherited[i] == INVALID_HANDLE_VALUE) {inherited[i]=NULL;goto done;}
+    } else if (!DuplicateHandle(self,original,self,&inherited[i],0,TRUE,DUPLICATE_SAME_ACCESS))
+      goto done;
+  }
+  startup.StartupInfo.dwFlags=STARTF_USESTDHANDLES;
+  startup.StartupInfo.hStdInput=inherited[0];
+  startup.StartupInfo.hStdOutput=inherited[1];
+  startup.StartupInfo.hStdError=inherited[2];
+  InitializeProcThreadAttributeList(NULL,1,0,&attribute_size);
+  startup.lpAttributeList=HeapAlloc(GetProcessHeap(),0,attribute_size);
+  if (!startup.lpAttributeList) goto done;
+  if (!InitializeProcThreadAttributeList(startup.lpAttributeList,1,0,&attribute_size)) goto done;
+  attributes_ready=TRUE;
+  if (!UpdateProcThreadAttribute(startup.lpAttributeList,0,PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
+                                inherited,sizeof(inherited),NULL,NULL)) goto done;
+  created=CreateProcessA(NULL,command,NULL,NULL,TRUE,
+                        EXTENDED_STARTUPINFO_PRESENT|CREATE_NEW_PROCESS_GROUP,
+                        NULL,NULL,&startup.StartupInfo,&process);
+done:
+  if (attributes_ready) DeleteProcThreadAttributeList(startup.lpAttributeList);
+  if (startup.lpAttributeList) HeapFree(GetProcessHeap(),0,startup.lpAttributeList);
+  for (i=0; i<3; i++) if (inherited[i]) CloseHandle(inherited[i]);
+  if (input_pipe) close(input_pipe[0]);
+  if (output_pipe) close(output_pipe[1]);
+  if (error_pipe) close(error_pipe[1]);
+  if (!created) {
+    if (input_pipe) close(input_pipe[1]);
+    if (output_pipe) close(output_pipe[0]);
+    if (error_pipe) close(error_pipe[0]);
+    return result;
+  }
+  CloseHandle(process.hThread);
+  if (callno == SPAWN_PROCESS) return (Integer)(intptr_t)process.hProcess;
+  if (WaitForSingleObject(process.hProcess,INFINITE)==WAIT_OBJECT_0 &&
+      GetExitCodeProcess(process.hProcess,&code)) result=(Integer)code;
+  CloseHandle(process.hProcess);
+  return result;
+}
+#endif
+
+static int subprocess_pipe(int descriptors[2]) {
+  if (PIPE(descriptors) < 0) return -1;
+#ifndef WIN_NT
+  /* Another child must not retain this process's pipe ends after exec. */
+  if (fcntl(descriptors[0],F_SETFD,FD_CLOEXEC) < 0 ||
+      fcntl(descriptors[1],F_SETFD,FD_CLOEXEC) < 0) {
+    close(descriptors[0]);close(descriptors[1]);return -1;
+  }
+#endif
+  return 0;
+}
+
 /* spawn a subprocess PROGNAME and pass it the arguments ARGV[]
    ARGV must be a NULL-terminated array of strings.
    Also pass it two arrays of strings: PIPE_TO_PROC[2] and PIPE_FROM_PROC[2].
@@ -775,200 +884,86 @@ xsbBool sys_system(CTXTdeclc int callno)
    This function is protected from being called by more than one
    thread at a time by a mutex: the context is passed in for error handling.
 */
-static int xsb_spawn (CTXTdeclc char *progname, char *argv[], int callno,
+static Integer xsb_spawn (CTXTdeclc char *progname, char *argv[], int callno,
 		      int pipe_to_proc[],
 		      int pipe_from_proc[],int pipe_from_stderr[],
 		      FILE *toprocess_fptr, FILE *fromprocess_fptr,
 		      FILE *fromproc_stderr_fptr)
 {
+#ifndef WIN_NT
   int pid;
-  int stdin_saved, stdout_saved, stderr_saved;
   static char shell_command[MAX_CMD_LEN];
+#endif
 
-  if ( (pipe_to_proc != NULL) && PIPE(pipe_to_proc) < 0 ) {
+  if ( (pipe_to_proc != NULL) && subprocess_pipe(pipe_to_proc) < 0 ) {
     /* can't open pipe to process */
     xsb_warn(CTXTc "[SPAWN_PROCESS] Can't open pipe for subprocess input");
     return PIPE_TO_PROC_FAILED;
   }
-  if ( (pipe_from_proc != NULL) && PIPE(pipe_from_proc) < 0 ) {
+  if ( (pipe_from_proc != NULL) && subprocess_pipe(pipe_from_proc) < 0 ) {
+    if (pipe_to_proc) {close(pipe_to_proc[0]);close(pipe_to_proc[1]);}
     /* can't open pipe from process */
     xsb_warn(CTXTc "[SPAWN_PROCESS] Can't open pipe for subprocess output");
     return PIPE_FROM_PROC_FAILED;
   }
-  if ( (pipe_from_stderr != NULL) && PIPE(pipe_from_stderr) < 0 ) {
+  if ( (pipe_from_stderr != NULL) && subprocess_pipe(pipe_from_stderr) < 0 ) {
+    if (pipe_to_proc) {close(pipe_to_proc[0]);close(pipe_to_proc[1]);}
+    if (pipe_from_proc) {close(pipe_from_proc[0]);close(pipe_from_proc[1]);}
     /* can't open stderr pipe from process */
     xsb_warn(CTXTc "[SPAWN_PROCESS] Can't open pipe for subprocess errors");
     return PIPE_FROM_PROC_FAILED;
   }
 
-  /* The following is due to the awkwardness of windoze process creation.
-     We commit this atrocity in order to be portable between Unix and Windows.
-     1. Save stdio of the parent process.
-     2. Redirect main process stdio to the pipes.
-     3. Spawn subprocess. The subprocess inherits the redirected I/O
-     4. Restore the original stdio for the parent process.
-
-     On the bright side, this trick allowed us to cpature the I/O streams of
-     the shell commands invoked by system()
-  */
-
-  /* save I/O */
-  stdin_saved  = dup(fileno(stdin));
-  stdout_saved = dup(fileno(stdout));
-  stderr_saved = dup(fileno(stderr));
-  if ((fileno(stdin) < 0) || (stdin_saved < 0))
-    xsb_warn(CTXTc "[SPAWN_PROCESS] Bad stdin=%d; stdin closed by mistake?",
-	     fileno(stdin));
-  if ((fileno(stdout) < 0) || (stdout_saved < 0))
-    xsb_warn(CTXTc "[SPAWN_PROCESS] Bad stdout=%d; stdout closed by mistake?",
-	     fileno(stdout));
-  if ((fileno(stderr) < 0) || (stderr_saved < 0))
-    xsb_warn(CTXTc "[SPAWN_PROCESS] Bad stderr=%d; stderr closed by mistake?",
-	     fileno(stderr));
-
-  if (pipe_to_proc != NULL) {
-    /* close child stdin, bind it to the reading part of pipe_to_proc */
-    if (dup2(pipe_to_proc[0], fileno(stdin)) < 0) {
-      xsb_warn(CTXTc "[SPAWN_PROCESS] Can't connect pipe %d to subprocess stdin",
-	       pipe_to_proc[0]);
-      return PIPE_TO_PROC_FAILED;
-    }
-    close(pipe_to_proc[0]); /* close the parent read end of pipe */
-  }
-  /* if stdin must be captured in an existing I/O port -- do it */
-  if (toprocess_fptr != NULL)
-    if (dup2(fileno(toprocess_fptr), fileno(stdin)) < 0) {
-      xsb_warn(CTXTc "[SPAWN_PROCESS] Can't connect stream %d to subprocess stdin",
-	       fileno(toprocess_fptr));
-      return PIPE_TO_PROC_FAILED;
-    }
-  
-  if (pipe_from_proc != NULL) {
-    /* close child stdout, bind it to the write part of pipe_from_proc */
-    if (dup2(pipe_from_proc[1], fileno(stdout)) < 0) {
-      xsb_warn(CTXTc "[SPAWN_PROCESS] Can't connect subprocess stdout to pipe %d",
-	       pipe_from_proc[1]);
-      return PIPE_TO_PROC_FAILED;
-    }
-    close(pipe_from_proc[1]); /* close the parent write end of pipe */
-  }
-  /* if stdout must be captured in an existing I/O port -- do it */
-  if (fromprocess_fptr != NULL)
-    if (dup2(fileno(fromprocess_fptr), fileno(stdout)) < 0) {
-      xsb_warn(CTXTc "[SPAWN_PROCESS] Can't connect subprocess stdout to stream %d",
-	       fileno(fromprocess_fptr));
-      return PIPE_TO_PROC_FAILED;
-    }
-
-  if (pipe_from_stderr != NULL) {
-    /* close child stderr, bind it to the write part of pipe_from_proc */
-    if (dup2(pipe_from_stderr[1], fileno(stderr)) < 0) {
-      xsb_warn(CTXTc "[SPAWN_PROCESS] Can't connect subprocess stderr to pipe %d",
-	       pipe_from_stderr[1]);
-      return PIPE_TO_PROC_FAILED;
-    }
-    close(pipe_from_stderr[1]); /* close the parent write end of pipe */
-  }
-  /* if stderr must be captured in an existing I/O port -- do it */
-  if (fromproc_stderr_fptr != NULL)
-    if (dup2(fileno(fromproc_stderr_fptr), fileno(stderr)) < 0) {
-      xsb_warn(CTXTc "[SPAWN_PROCESS] Can't connect subprocess stderr to stream %d",
-	       fileno(fromproc_stderr_fptr));
-      return PIPE_TO_PROC_FAILED;
-    }
-
-  if (callno == SPAWN_PROCESS) {
-#ifdef WIN_NT
-
-    static char bufQuoted[MAX_CMD_LEN + 2*(MAX_SUBPROC_PARAMS + 2)];
-    const char * argvQuoted[MAX_SUBPROC_PARAMS + 2];
-    char *  argq = bufQuoted;
-    char *  arge = bufQuoted + sizeof(bufQuoted);
-    char ** argp = argv;
-    size_t  len  = 0; 
-    int     i;
-
-    for (i = 0; i < MAX_SUBPROC_PARAMS + 2; ++i) {
-      if (*argp && (argq + (len = strlen(*argp)) + 4 < arge)) {
-         argvQuoted[i] = argq;
-         *argq++ = '"';
-         strncpy(argq, *argp, len);
-         argq += len;
-         *argq++ = '"';
-         *argq++ = '\0';
-         ++argp;
-      } else {
-         *argq = '\0';
-         argvQuoted[i] = 0;
-         break;
-      }
-    }
-    // MK: make the children ignore SIGINT
-    SetConsoleCtrlHandler(NULL, TRUE);
-    pid = (int)_spawnvp(P_NOWAIT, progname, argvQuoted);//should pid be Integer?
-    // MK: restore the normal processing of SIGINT in the parent
-    SetConsoleCtrlHandler(NULL, FALSE);
-#else
+#ifndef WIN_NT
+  {
+    int source[3],i,status;
+    source[0] = pipe_to_proc ? pipe_to_proc[0] : (toprocess_fptr ? fileno(toprocess_fptr) : -1);
+    source[1] = pipe_from_proc ? pipe_from_proc[1] : (fromprocess_fptr ? fileno(fromprocess_fptr) : -1);
+    source[2] = pipe_from_stderr ? pipe_from_stderr[1] : (fromproc_stderr_fptr ? fileno(fromproc_stderr_fptr) : -1);
+    if (callno != SPAWN_PROCESS)
+      concat_array(CTXTc argv,"",shell_command,MAX_CMD_LEN);
     pid = fork();
-#endif
-
-    if (pid < 0) {
-      /* failed */
-      xsb_warn(CTXTc "[SPAWN_PROCESS] Can't fork off subprocess");
-      return pid;
-    } else if (pid == 0) {
-      /* child process */
-
-      /* Close the writing side of child's in-pipe. Must do this or else the
-	 child won't see EOF when parent closes its end of this pipe. */
-      if (pipe_to_proc != NULL) close(pipe_to_proc[1]);
-      /* Close the reading part of child's out-pipe and stderr-pipe */
-      if (pipe_from_proc != NULL) close(pipe_from_proc[0]);
-      if (pipe_from_stderr != NULL) close(pipe_from_stderr[0]);
-      
-#ifdef WIN_NT
-      // MK: Not used. Leaving as an example for possible future use
-      //  The below call isn't used. We execute SetConsoleCtrlHandler(NULL,TRUE)
-      //  in the parent, which passes the handling (Ctrl-C ignore) to children.
-      //  Executing SetConsoleCtrlHandler in the child DOES NOT do much.
-      // SetConsoleCtrlHandler((PHANDLER_ROUTINE) ctrl_C_handler, TRUE);
-#else    /* Unix: must exec */
-      // don't let keyboard interrupts kill subprocesses
-      signal(SIGINT, SIG_IGN);
-      execvp(progname, argv);
-      /* if we ever get here, this means that invocation of the process has
-	 failed */
-      exit(SUB_PROC_FAILED);
-#endif
-
+    if (pid == 0) {
+      /* Redirect only the child: other engines still use the parent's stdio. */
+      for (i=0; i<3; i++)
+        if (source[i] >= 0 && dup2(source[i],i) < 0) _exit(SUB_PROC_FAILED);
+      if (pipe_to_proc) {
+        if (pipe_to_proc[0] > 2) close(pipe_to_proc[0]);
+        if (pipe_to_proc[1] > 2) close(pipe_to_proc[1]);
+      }
+      if (pipe_from_proc) {
+        if (pipe_from_proc[0] > 2) close(pipe_from_proc[0]);
+        if (pipe_from_proc[1] > 2) close(pipe_from_proc[1]);
+      }
+      if (pipe_from_stderr) {
+        if (pipe_from_stderr[0] > 2) close(pipe_from_stderr[0]);
+        if (pipe_from_stderr[1] > 2) close(pipe_from_stderr[1]);
+      }
+      signal(SIGINT,SIG_IGN);
+      if (callno == SPAWN_PROCESS) execvp(progname,argv);
+      else execl("/bin/sh","sh","-c",shell_command,(char *)NULL);
+      _exit(SUB_PROC_FAILED);
     }
-  } else { /* SHELL command */
-    /* no separator */
-    concat_array(CTXTc argv, "", shell_command, MAX_CMD_LEN);
-    pid = system(shell_command);
+    if (pipe_to_proc) close(pipe_to_proc[0]);
+    if (pipe_from_proc) close(pipe_from_proc[1]);
+    if (pipe_from_stderr) close(pipe_from_stderr[1]);
+    if (pid < 0) {
+      if (pipe_to_proc) close(pipe_to_proc[1]);
+      if (pipe_from_proc) close(pipe_from_proc[0]);
+      if (pipe_from_stderr) close(pipe_from_stderr[0]);
+      return pid;
+    }
+    if (callno == SPAWN_PROCESS) return pid;
+    while (waitpid(pid,&status,0) < 0) {
+      if (errno != EINTR) return -1;
+    }
+    return status;
   }
-
-  /* main process continues */
-
-  /* duplicate saved copies of stdio fds back into main process stdio */
-  if (dup2(stdin_saved, fileno(stdin)) < 0) {
-    perror("SPAWN_PROCESS");
-    close(stdin_saved); close(stdout_saved); close(stderr_saved);
-    return PIPE_TO_PROC_FAILED;
-  }
-  if (dup2(stdout_saved, fileno(stdout)) < 0) {
-    perror("SPAWN_PROCESS");
-    close(stdin_saved); close(stdout_saved); close(stderr_saved);
-    return PIPE_TO_PROC_FAILED;
-  }
-  if (dup2(stderr_saved, fileno(stderr)) < 0) {
-    perror("SPAWN_PROCESS");
-    close(stdin_saved); close(stdout_saved); close(stderr_saved);
-    return PIPE_TO_PROC_FAILED;
-  }
-
-  close(stdin_saved); close(stdout_saved); close(stderr_saved);
-  return pid;
+#else
+  (void)progname;
+  return windows_spawn(CTXTc argv,callno,pipe_to_proc,pipe_from_proc,pipe_from_stderr,
+                       toprocess_fptr,fromprocess_fptr,fromproc_stderr_fptr);
+#endif
 }
 
 /* array is a NULL terminated array of strings. Concat it and return string */
@@ -1556,20 +1551,5 @@ static char *xreadlink(CTXTdeclc const char *path, int *bufsize)
   buf[readsize] = '\0';
 
   return buf;
-}
-#endif
-
-#ifdef WIN_NT
-// MK:
-// This handler is not used. Instead, we call SetConsoleCtrlHandler(NULL,TRUE)
-// in the parent. Retained the handler below as an example for possible future
-// use
-BOOL ctrl_C_handler(DWORD dwCtrlType) {
-switch (dwCtrlType) {
-   case CTRL_C_EVENT:
-     return TRUE;
-   default:
-     return FALSE;
-   }
 }
 #endif

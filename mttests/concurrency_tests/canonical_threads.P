@@ -1,0 +1,31 @@
+test :- run_workers(8,canonical_threads:worker), malformed_string,
+    writeln(canonical_threads_ok).
+test_long :- repeat_test(5,canonical_threads:test).
+worker(N) :-
+    Code is N+48, atom_codes(Name,[109,116,95,Code]),
+    Expected=..[Name,1],
+    concat_atom([Name,'(1). ',Name,'(1). plain. '],Text),
+    repeat_test(1000,canonical_threads:read_case(Text,Expected)),
+    malformed_file, read_case(Text,Expected).
+read_case(Text,Expected) :-
+    tmpfile_open(Stream),
+    call_cleanup((write(Stream,Text),file_seek(Stream,0,0,_),
+                  read_terms(Stream,Expected)),close(Stream)).
+read_terms(Stream,Expected) :-
+    file_read_canonical(Stream,First,P1), must(First==Expected),
+    term_psc(First,ExpectedPsc),
+    ( P1=:=0 -> true ; must(P1=:=ExpectedPsc) ),
+    thread_yield,
+    file_read_canonical(Stream,Second,P2), must(Second==Expected),
+    ( P2=:=0 -> true ; must(P2=:=ExpectedPsc) ),
+    file_read_canonical(Stream,Plain,_), must(Plain==plain),
+    file_read_canonical(Stream,End,_), must(End==end_of_file).
+malformed_string :-
+    open(atom('broken(.'),read,BadStream),
+    call_cleanup(catch(file_read_canonical(BadStream,Bad,_),Error,true),close(BadStream)),
+    must((Bad==read_canonical_error ; nonvar(Error))).
+malformed_file :-
+    tmpfile_open(Stream),
+    call_cleanup((write(Stream,'broken(.'),file_seek(Stream,0,0,_),
+                  file_read_canonical(Stream,Bad,_),must(Bad==read_canonical_error)),
+                 close(Stream)).

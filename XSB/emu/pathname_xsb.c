@@ -292,8 +292,10 @@ DllExport char *call_conv strip_names_from_path(char* path, int how_many)
 				xsb_abort("[PATHNAME] There is no directory %d levels below %s",how_many, path);
 			}
 			cutoff_ptr = strrchr(buffer, SLASH);
-			if (cutoff_ptr == NULL)
-				return "";
+			if (cutoff_ptr == NULL) {
+				buffer[0] = '\0';
+				return buffer;
+			}
 			if ((cutoff_ptr - buffer) > 0)
 			/* we have more than just a slash between the beginning of buffer and
 			 cutoff_ptr: replace slash with end of string */
@@ -311,13 +313,12 @@ DllExport char *call_conv strip_names_from_path(char* path, int how_many)
 /* Get the base name of PATH, e.g., basename of a/b/c is c if path is a/b/c/
    then basename is "". This op preserves extension, i.e., basename of a/b.c 
    is b.c */
-static char *get_file_basename(char *path) {
+static char *get_file_basename(char *path, char *canonicized) {
   char *ptr;
-  char canonicized[MAXPATHLEN];
-  //ptr = strrchr(path, SLASH);
+  /* The returned name points into the caller's buffer, not a local array. */
   ptr = strrchr(rectify_pathname(path,canonicized), SLASH);
   if (ptr == NULL)
-    return path;
+    return canonicized;
   else
     return ptr+1;
 }
@@ -349,8 +350,9 @@ static char *get_file_dirname(char *path, char *dir) {
 /* Get file extension, i.e., "c" in abc.c, etc. If the file name is of the form
    ".abc", where none of a,b,c is a '.', then the extension is empty string. */
 
-static char *get_file_extension(char *path) {
-  char *ptr, *base=get_file_basename(path);
+/* BASE is an already rectified basename owned by the caller. */
+static char *get_file_extension(char *base) {
+  char *ptr;
   ptr = strrchr(base, '.');
   if ((ptr==base) || (ptr==NULL))
     return NULL;
@@ -492,9 +494,10 @@ static char *rectify_pathname(char *inpath, char *outpath) {
 void parse_filename(char *filename, char **dir, char **base, char **extension)
 {
   char absolute_dirname[MAXPATHLEN]; /* abs dirname composed here */
+  char canonicized[MAXPATHLEN];
   char basename[MAXFILENAME];    	    /* the rest of the filename  */
 
-  *base = strcpy(basename, get_file_basename(filename));
+  *base = strcpy(basename, get_file_basename(filename,canonicized));
   *dir = get_file_dirname(filename, absolute_dirname);
   *extension = get_file_extension(basename);
   /* cut off the extension from the base */

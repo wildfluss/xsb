@@ -55,11 +55,15 @@ extern char *p_charlist_to_c_string(CTXTdeclc prolog_term term, VarString *outst
 extern void c_string_to_p_charlist(CTXTdeclc char *name, prolog_term list,
 			    int regs_to_protect, char *in_func, char *where);
 
-static Cell term, term2, term3;
-
+#ifdef MULTI_THREAD
+#define input_buffer (th->_string_input)
+#define subst_buf (th->_string_subst)
+#define output_buffer (th->_string_output)
+#else
 static XSB_StrDefine(input_buffer);
 static XSB_StrDefine(subst_buf);
 static XSB_StrDefine(output_buffer);
+#endif
 
 
 #include "ptoc_tag_xsb_i.h"
@@ -69,6 +73,7 @@ xsbBool str_cat(CTXTdecl)
 {
   char *str1, *str2, *tmpstr;
   size_t tmpstr_len;
+  Cell term, term2;
 
   term = ptoc_tag(CTXTc 1);
   term2 = ptoc_tag(CTXTc 2);
@@ -112,8 +117,9 @@ xsbBool str_cat(CTXTdecl)
 */
 xsbBool str_match(CTXTdecl)
 {
-  static char *subptr, *stringptr, *direction, *matchptr;
-  static size_t substr_beg, substr_end;
+  char *subptr, *stringptr, *direction, *matchptr;
+  size_t substr_beg, substr_end;
+  Cell term, term2, term3;
   int reverse=TRUE; /* search in reverse */
   int beg_bos_offset=TRUE; /* measure beg offset from the beg of string */
   int end_bos_offset=TRUE; /* measure end offset from the beg of string */

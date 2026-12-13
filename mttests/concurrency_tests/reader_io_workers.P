@@ -1,0 +1,64 @@
+/* Reader/IO cases from xsbmt's package_threads suite. */
+test(Python) :-
+    run_workers(8,reader_io_workers:process_worker(Python)),
+    run_workers(8,reader_io_workers:file_worker),
+    stream_exhaustion,
+    run_workers(8,reader_io_workers:dcg_worker),
+    run_workers(8,reader_io_workers:intern_worker),
+    writeln(reader_io_workers_ok).
+
+process_worker(Python,N) :- repeat_test(5,reader_io_workers:process_round(Python,N)).
+file_worker(N) :- repeat_test(100,reader_io_workers:file_round(N)).
+dcg_worker(N) :- repeat_test(20,reader_io_workers:dcg_round(N)).
+
+intern_worker(N) :- repeat_test(1000,reader_io_workers:intern_round(N)).
+intern_round(N) :-
+    intern_term(tag(N,interned),Intern),
+    thread_yield,
+    intern_term(tag(N,interned),Again),
+    must(Intern==tag(N,interned)), must(Intern==Again).
+
+process_round(Python,N) :-
+    concat_atom([N],Number),writeln(parent_record(N)),
+    atom_codes(Quoted,[34,113,117,111,116,101,100]),atom_codes(Slash,[92]),
+    concat_atom(['trailing ',Slash],Trailing),
+    spawn_process([Python,'process_child.py',Number,'','space argument',Quoted,Trailing],Input,Output,Error,Pid),
+    write(Input,input(N)),writeln(Input,'.'),close(Input),
+    call_cleanup(read_process_output(Output,Error,Pid,N),close(Output)),
+    writeln(parent_done(N)).
+read_process_output(Output,Error,Pid,N) :-
+    call_cleanup((read(Output,Result),read(Output,OutputEnd),
+                  read(Error,Diagnostic),read(Error,ErrorEnd),process_control(Pid,wait(Status)),
+                  must(Status==0),must(Result==child(N)),must(OutputEnd==end_of_file),
+                  must(Diagnostic==child_error(N)),must(ErrorEnd==end_of_file)),close(Error)).
+
+file_round(N) :-
+    concat_atom([missing_stream_directory,N,'/input.txt'],Missing),
+    catch(open(Missing,read,_),Error,true),must(nonvar(Error)),
+    concat_atom([worker_stream,N,'.txt'],File),
+    open(File,write,Output),
+    call_cleanup((thread_yield,write(Output,record(N)),writeln(Output,'.')),close(Output)),
+    open(File,read,Input),
+    call_cleanup((read(Input,Term),must(Term==record(N)),thread_yield,
+                  read(Input,End),must(End==end_of_file)),close(Input)).
+
+stream_exhaustion :-
+    fill_stream_slots(Streams),
+    call_cleanup((catch((open('preserve.txt',write,Unexpected),close(Unexpected)),Error,true),
+                  must(nonvar(Error))),close_stream_slots(Streams)),
+    open('preserve.txt',read,Input),
+    call_cleanup((read(Input,Term),must(Term==preserved)),close(Input)).
+fill_stream_slots(Streams) :-
+    tmpfile_open(Stream),
+    (Stream < 0 -> Streams=[] ; Streams=[Stream|Rest],fill_stream_slots(Rest)).
+close_stream_slots([]).
+close_stream_slots([Stream|Rest]) :- close(Stream),close_stream_slots(Rest).
+
+dcg_round(N) :-
+    tokens(N,[N,tag],[]),
+    dcg:tphrase_set_string_keeping_tables([N,tag]), thread_yield,
+    tokens(N,0,2), must(\+ tokens(other,0,2)),
+    dcg:tphrase_set_string_keeping_tables([]),
+    must(\+ tokens(N,[N,tag],[])),
+    dcg:reset_dcg_mode, tokens(N,[N,tag],[]).
+tokens(N) --> [N,tag].

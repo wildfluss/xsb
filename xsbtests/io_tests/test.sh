@@ -9,6 +9,7 @@ options=$2
 
 # XEMU and options must be together in quotes
 ../gentest.sh "$XEMU $options" io_basics "test."
+../gentest.sh "$XEMU $options" test_string_stream_size "test."
 ../gentest.sh "$XEMU $options" fmt_io "test."
 ../gentest.sh "$XEMU $options" test_proc_files "test."
 #../gentest.sh "$XEMU $options" io_timeout "test."

@@ -124,6 +124,7 @@ rm -f varcond.xwam
 #------------------------------------------------------------------------
 ../gentest.sh "$XEMU $options" test_cleanup "test."
 ../gentest.sh "$XEMU $options" test_cleanup_throw "test."
+../gentest.sh "$XEMU $options" test_pathname_lifetime "test."
 
 #------------------------------------------------------------------------
 ../gentest.sh "$XEMU $options" test_forall "test."

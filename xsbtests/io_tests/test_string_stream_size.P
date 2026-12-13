@@ -1,0 +1,17 @@
+:- import file_open/3, file_get_byte/2, file_close/1 from file_io.
+:- import xwam_state/2 from machine.
+
+% Warm up the same code path before sampling XSB's allocation count.
+test :-
+    roundtrip, xwam_state(5,Before),
+    roundtrip, xwam_state(5,After),
+    (Before =:= After -> writeln(string_stream_size_ok)
+    ; throw(string_stream_allocation_changed(Before,After))).
+
+roundtrip :-
+    file_open('abcdefghijklmnop',sr,Partial),
+    file_get_byte(Partial,A), A==97, file_get_byte(Partial,B), B==98,
+    file_close(Partial),
+    file_open('x',sr,Full),
+    file_get_byte(Full,X), X==120, file_get_byte(Full,End), End== -1,
+    file_close(Full).

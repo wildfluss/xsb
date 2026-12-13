@@ -42,6 +42,7 @@
 #define SOCKET_SET_SELECT     14
 #define SOCKET_SELECT         15
 #define SOCKET_SELECT_DESTROY 16
+#define SOCKET_AUDIT          17 /* internal opt-in audit request */
 
 
 #define SOCK_NOLINGER -1     /* the no-linger socket option */

@@ -1,0 +1,12 @@
+test :- wave,writeln(stream_property_race_ok).
+test_long :- repeat_test(8,stream_property_race:wave),writeln(stream_property_race_long_ok).
+wave :- run_workers(8,stream_property_race:worker).
+worker(N) :-
+    (N=<4 -> repeat_test(500,stream_property_race:open_close)
+     ; repeat_test(500,stream_property_race:inspect)).
+open_close :- tmpfile_open(Stream),close(Stream).
+inspect :-
+    findall(Name,stream_property(_,file_name(Name)),Names),
+    names_are_atoms(Names).
+names_are_atoms([]).
+names_are_atoms([Name|Rest]) :- must(atom(Name)),names_are_atoms(Rest).

@@ -1,0 +1,39 @@
+test :- locked_slot_wave,wave, writeln(stream_lookup_ok).
+test_long :- locked_slot_wave,repeat_test(8,stream_lookup:wave), writeln(stream_lookup_long_ok).
+locked_slot_wave :-
+    message_queue_create(Q),
+    call_cleanup(run_workers(2,stream_lookup:locked_slot(Q)),safe_destroy_queue(Q)).
+locked_slot(Q,1) :-
+    tmpfile_open(Stream),
+    call_cleanup(hold_slot(Q,Stream),close(Stream)).
+hold_slot(Q,Stream) :-
+    xsb_stream_lock(Stream),
+    call_cleanup((thread_send_message(Q,ready),thread_get_message(Q,done)),xsb_stream_unlock(Stream)).
+locked_slot(Q,2) :-
+    thread_get_message(Q,ready),
+    call_cleanup(open_other_streams,thread_send_message(Q,done)).
+open_other_streams :-
+    tmpfile_open(Stream),close(Stream),
+    path_sysop(tmpfilename,File),
+    call_cleanup((file_open(File,w,Named),must(Named>=0),file_close(Named)),path_sysop(unlink,File)).
+wave :- run_workers(8,stream_lookup:worker).
+worker(N) :- repeat_test(20,stream_lookup:round(N)).
+round(N) :-
+    tmpfile_open(A),
+    call_cleanup(with_second_stream(A,N),close(A)).
+with_second_stream(A,N) :-
+    tmpfile_open(B), call_cleanup(read_pair(A,B,N),close(B)).
+read_pair(A,B,N) :-
+    write_records(100,A,N), write_records(100,B,N),
+    file_seek(A,0,0,_), file_seek(B,0,0,_),
+    read_records(100,A,B,N),
+    file_read(A,EndA), file_read(B,EndB), must(EndA==end_of_file),must(EndB==end_of_file).
+write_records(0,_,_) :- !.
+write_records(K,S,N) :-
+    write(S,record(N,K)), write(S,'.\n'),
+    Next is K-1,write_records(Next,S,N).
+read_records(0,_,_,_) :- !.
+read_records(K,A,B,N) :-
+    file_read(A,X), thread_yield, file_read(B,Y),
+    must(X==record(N,K)),must(Y==record(N,K)),
+    Next is K-1,read_records(Next,A,B,N).

@@ -1,0 +1,12 @@
+test :- wave,writeln(string_stream_cleanup_ok).
+test_long :- repeat_test(8,string_stream_cleanup:wave),writeln(string_stream_cleanup_long_ok).
+% Keep a closed descriptor from being reused by a different engine between
+% the two closes; closing another engine's newly allocated stream is an error.
+wave :- run_workers(1,string_stream_cleanup:worker).
+worker(_) :- repeat_test(100,string_stream_cleanup:round).
+round :-
+    open(atom('record(ok).'),read,Stream),
+    read(Stream,Term),must(Term==record(ok)),
+    file_close(Stream),file_close(Stream),
+    open(atom('record(recovered).'),read,Next),
+    call_cleanup((read(Next,Recovered),must(Recovered==record(recovered))),close(Next)).

@@ -37,6 +37,34 @@
 file_read(File, Answer) :- 
 	file_read(File, Answer, _).
 
+% Parse data with temporary operators without changing the process-wide
+% operator database. Entries are op(Priority,Specifier,Atom), as in op/3.
+:- dynamic reader_operators/1 as private.
+file_read(File,Answer,Variables,Operators) :-
+    check_nonvar_list(Operators,file_read/4,4),
+    check_reader_operators(Operators),
+    (reader_operators(Previous) -> true ; Previous=[]),
+    retractall(reader_operators(_)),asserta(reader_operators(Operators)),
+    call_cleanup(file_read(File,Answer,Variables),restore_reader_operators(Previous)).
+
+check_reader_operators([]).
+check_reader_operators([Op|Rest]) :-
+    (Op=op(P,T,S),op_priority(P),op_specifier(T),atom(S)
+     -> check_reader_operators(Rest)
+     ; domain_error(read_operator,Op,file_read/4,4)).
+restore_reader_operators(Previous) :-
+    retractall(reader_operators(_)),
+    (Previous==[] -> true ; asserta(reader_operators(Previous))).
+
+reader_op(P,T,S) :-
+    (reader_operators(Operators),op_type(T,Type),
+     reader_operator(Operators,S,Type,LocalP,LocalT)
+     -> P=LocalP,T=LocalT,P=\=0
+     ; '_$op'(P,T,S)).
+reader_operator([op(P,T,S)|_],Symbol,Type,P,T) :-
+    S==Symbol,op_type(T,Type),!.
+reader_operator([_|Rest],Symbol,Type,P,T) :- reader_operator(Rest,Symbol,Type,P,T).
+
 /***********
 file_read_foe(+File, -Answer, -Variables) (foe = fail on error) 
 reads a term from the current input stream and unifies it with Answer.
@@ -46,13 +74,15 @@ if it finds an error (and doesn''t try again to read another term.)
 
 :- mode file_read_foe(+,?,?).
 file_read_foe(File, Answer, Variables) :-
-	xsb_stream_lock(File),
-	term_psc('_$synerr'(_), Psc), psc_set_prop(Psc, -1),
+    xsb_stream_lock(File),
+    call_cleanup(once(file_read_foe_locked(File,Answer,Variables)),xsb_stream_unlock(File)).
+
+file_read_foe_locked(File, Answer, Variables) :-
+	get_synerr_psc(Psc), psc_set_prop(Psc, -1),
 	read_tokens(File, 13, Tokens, Variables, _Pos),	% <ret> is the first char
 	read4(Tokens, 1200, Term, LeftOver),	% 1200 is the maximum
 	read_all(LeftOver),			% precedence
-	Answer = Term,
-	xsb_stream_unlock(File).
+	Answer = Term.
 
 /************ 
 file_read_fapoe(+File, -Answer, -Variables) (fail and print on error)
@@ -65,7 +95,10 @@ message, and failing.
 
 :- mode file_read_fapoe(+,?,?).
 file_read_fapoe(File, Answer, Variables) :-
-	xsb_stream_lock(File),
+    xsb_stream_lock(File),
+    call_cleanup(once(file_read_fapoe_locked(File,Answer,Variables)),xsb_stream_unlock(File)).
+
+file_read_fapoe_locked(File, Answer, Variables) :-
 	repeat,	% reading terms until you find one with no syntax errors
 %	    term_psc('_$synerr'(_), Psc), 
 	    get_synerr_psc(Psc),
@@ -77,8 +110,7 @@ file_read_fapoe(File, Answer, Variables) :-
 	      Term = Term			% To avoid a lamp variable
 	    ),
 	!,
-	Answer = Term,
-	xsb_stream_unlock(File).
+	Answer = Term.
 
 /************ 
 
@@ -91,7 +123,10 @@ message will be Message-P, where P is the position of the first bad token
 
 :- mode file_read(+,?,?).
 file_read(File, Answer, Variables) :-
-	xsb_stream_lock(File),
+    xsb_stream_lock(File),
+    call_cleanup(once(file_read_locked(File,Answer,Variables)),xsb_stream_unlock(File)).
+
+file_read_locked(File, Answer, Variables) :-
 	repeat,	% reading terms until you find one with no syntax errors
 %	    term_psc('_$synerr'(_), Psc), 
 	    get_synerr_psc(Psc),
@@ -102,16 +137,12 @@ file_read(File, Answer, Variables) :-
 	    ; iso_read_syntax_error(File,Psc,Tokens,Positions)
 	    ),
 	!,
-	Answer = Term,
-	xsb_stream_unlock(File).
+	Answer = Term.
 
 
-#ifndef MULTI_THREAD
-get_synerr_psc(Psc):- term_psc('_$synerr'(_), Psc).
-#else 
-:- import xsb_thread_self/1 from thread.
 get_synerr_psc(Psc):- 
-	xsb_thread_self(Thread),
+	stat_flag(NUM_THREADS,Count),
+	(Count > 1 -> xsb_thread_self(Thread) ; Thread=0),
 	(Thread == 0 -> 
 	    term_psc('_$synerr'(_), Psc)
           ; 
@@ -119,7 +150,6 @@ get_synerr_psc(Psc):-
 	    functor(Term,Atom,1),
  	    term_psc(Term, Psc)).
 
-#endif
 
 %   read_all(+Tokens)
 %   checks that there are no unparsed tokens left over.
@@ -148,22 +178,22 @@ read_expect(_Token, S0, _) :-
 %   		read_infixop(O -> Larg, Self, Rarg)
 
 read_prefixop(Op, Prec, Prec) :-
-        '_$op'(Prec, fy, Op), !.
+        reader_op(Prec, fy, Op), !.
 read_prefixop(Op, Prec, Less) :-
-        '_$op'(Prec, fx, Op), !,
+        reader_op(Prec, fx, Op), !,
         Less is Prec-1.
 
 read_postfixop(Op, Prec, Prec) :-
-        '_$op'(Prec, yf, Op), !.
+        reader_op(Prec, yf, Op), !.
 read_postfixop(Op, Less, Prec) :-
-        '_$op'(Prec, xf, Op), !, Less is Prec-1.
+        reader_op(Prec, xf, Op), !, Less is Prec-1.
 
 read_infixop(Op, Less, Prec, Less) :-
-        '_$op'(Prec, xfx, Op), !, Less is Prec-1.
+        reader_op(Prec, xfx, Op), !, Less is Prec-1.
 read_infixop(Op, Less, Prec, Prec) :-
-        '_$op'(Prec, xfy, Op), !, Less is Prec-1.
+        reader_op(Prec, xfy, Op), !, Less is Prec-1.
 read_infixop(Op, Prec, Prec, Less) :-
-        '_$op'(Prec, yfx, Op), !, Less is Prec-1.
+        reader_op(Prec, yfx, Op), !, Less is Prec-1.
 
 read_ambigop(F, L1, O1, R1, L2, O2) :-
         read_postfixop(F, L2, O2),
@@ -650,7 +680,7 @@ is_a_hilog_term(_).   % Everything else is a HiLog term.
 /* (psc records) to record the number of syntax errors found.		 */
 
 read_record_error(List) :-
-	term_psc('_$synerr'(_), Psc), 
+	get_synerr_psc(Psc),
 	psc_prop(Psc, Loc),
 	( Loc < 0, 
 		l_length(List, Length),

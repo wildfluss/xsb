@@ -2031,6 +2031,8 @@ int builtin_call(CTXTdeclc byte number)
   case STAT_FLAG: {	/* R1: flagname(+int); R2: value(-int) */
     int flagname = (int)ptoc_int(CTXTc 1);
     prolog_int flagval;
+    if (flagname == TOKENIZE_DQ_AS_ATOM) flagname = PRIVATE_TOKENIZE_DQ_AS_ATOM;
+    else if (flagname == TOKENIZE_VARIABLES_AS_ATOMS) flagname = PRIVATE_TOKENIZE_VARIABLES_AS_ATOMS;
     if (flagname < MAX_PRIVATE_FLAGS ) flagval = pflags[flagname];
     else flagval = flags[flagname];
     ctop_int(CTXTc 2, flagval);
@@ -2039,6 +2041,8 @@ int builtin_call(CTXTdeclc byte number)
   case STAT_SET_FLAG: {	/* R1: flagname(+int); R2: value(+int); */
     prolog_int flagval = ptoc_int(CTXTc 2);
     int flagname = (int)ptoc_int(CTXTc 1);
+    if (flagname == TOKENIZE_DQ_AS_ATOM) flagname = PRIVATE_TOKENIZE_DQ_AS_ATOM;
+    else if (flagname == TOKENIZE_VARIABLES_AS_ATOMS) flagname = PRIVATE_TOKENIZE_VARIABLES_AS_ATOMS;
     if (flagname < MAX_PRIVATE_FLAGS )
     	pflags[flagname] = flagval;
     else flags[flagname] = flagval;

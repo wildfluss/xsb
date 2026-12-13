@@ -40,11 +40,12 @@
 
 /* protected by MUTEX IO */
 STRFILE *iostrs[MAXIOSTRS] = {NULL,NULL,NULL,NULL,NULL};
+static size_t iostr_alloc_sizes[MAXIOSTRS] = {0};
 
 extern char   *expand_filename(char *filename);
 //extern int xsb_intern_fileptr(FILE *, char *, char *, char *, int);
-extern int unbuff[10];
-extern int unbuffind;
+extern XSB_TOKEN_THREAD_LOCAL int unbuff[10];
+extern XSB_TOKEN_THREAD_LOCAL int unbuffind;
 
 static FILE *stropen(CTXTdeclc char *str)
 {
@@ -62,6 +63,7 @@ static FILE *stropen(CTXTdeclc char *str)
   len = strlen(str);
   // new copy is needed in case string came from concatenated longstring
   stringbuff = (char *)mem_alloc(len+1,OTHER_SPACE);
+  iostr_alloc_sizes[i] = len+1;
   strcpy(stringbuff,str);
 
   tmp->strcnt = len;
@@ -77,23 +79,20 @@ void strclose(int i)
 {
   i = iostrdecode(i);
   if (iostrs[i] != NULL) {
-    mem_dealloc(iostrs[i]->strbase,iostrs[i]->strcnt+1,OTHER_SPACE);
+    /* strcnt is remaining input and can be -1 after EOF. */
+    mem_dealloc(iostrs[i]->strbase,iostr_alloc_sizes[i],OTHER_SPACE);
     mem_dealloc((byte *)iostrs[i],sizeof(STRFILE),OTHER_SPACE);
     iostrs[i] = NULL;
+    iostr_alloc_sizes[i] = 0;
   }
 }
 
-/* to make sequence of call for same unset more efficient. For counting lines. */
-int last_of_index = 0;
-
 int unset_fileptr(FILE *stream) {
-  if (open_files[last_of_index].file_ptr == stream)
-    return(last_of_index);
-  for (last_of_index = 0;
-       last_of_index <= MAX_OPEN_FILES;
-       last_of_index++) {
-    if (open_files[last_of_index].file_ptr == stream) {
-      return(last_of_index);
+  int i;
+  /* Concurrent readers must not share the cursor used to scan this table. */
+  for (i = 0; i < MAX_OPEN_FILES; i++) {
+    if (open_files[i].file_ptr == stream) {
+      return i;
     }
   }
   return(-1);
@@ -313,8 +312,21 @@ inline static xsbBool file_function(CTXTdecl)
       int rtrn; 
       io_port = (int)ptoc_int(CTXTc 2);
       if (io_port < 0) {
-	CHECK_IOS_OWNER(io_port);
-	strclose(io_port);
+        if (io_port < -MAXIOSTRS)
+          xsb_abort("Invalid string stream descriptor %d in file_close",io_port);
+        SYS_MUTEX_LOCK(MUTEX_IO);
+        /* Cleanup may revisit a closed stream; strclose is idempotent. */
+        if (strfileptr(io_port) != NULL) {
+#ifdef MULTI_THREAD
+          if (strfileptr(io_port)->owner != xsb_thread_id) {
+            SYS_MUTEX_UNLOCK(MUTEX_IO);
+            xsb_error("trying to close other threads iostrs entry");
+            return FALSE;
+          }
+#endif
+          strclose(io_port);
+        }
+        SYS_MUTEX_UNLOCK(MUTEX_IO);
       }
       else {
 	XSB_STREAM_LOCK(io_port);
@@ -377,6 +389,7 @@ inline static xsbBool file_function(CTXTdecl)
     XSB_STREAM_UNLOCK(io_port);
     ctop_string(CTXTc 4, VarBuf.string);
     ctop_int(CTXTc 5, value);
+    XSB_StrDestroy(&VarBuf);
     break;
   case FILE_PUTBUF:
     /* file_function(9, +IOport, +ByteCount (int), +String, +Offset,
@@ -403,6 +416,7 @@ inline static xsbBool file_function(CTXTdecl)
     value = fwrite(addr+offset, 1, size, fptr);
     XSB_STREAM_UNLOCK(io_port);
     ctop_int(CTXTc 6, value);
+    XSB_StrDestroy(&VarBuf);
     break;
   case FILE_READ_LINE: {
     /* Works like fgets(buf, size, stdin). Fails on reaching the end of file
@@ -435,7 +449,9 @@ inline static xsbBool file_function(CTXTdecl)
     XSB_STREAM_UNLOCK(io_port);
     /* this complex cond takes care of incomplete lines: lines that end with
        end of file and not with end-of-line. */
-    if ((VarBuf.length>0) || (!eof))
+    break_loop = (VarBuf.length>0);
+    XSB_StrDestroy(&VarBuf);
+    if (break_loop || (!eof))
       return TRUE;
     else
       return FALSE;
@@ -528,6 +544,7 @@ inline static xsbBool file_function(CTXTdecl)
     SET_FILEPTR(fptr, io_port);
     fwrite(addr+offset, 1, size, fptr);
     XSB_STREAM_UNLOCK(io_port);
+    XSB_StrDestroy(&VarBuf);
     break;
 
   case FILE_REOPEN: 
@@ -781,9 +798,15 @@ inline static xsbBool file_function(CTXTdecl)
     /* file_function(17, -IOport)
        Opens a temp file in r/w mode and returns its IO port */
     SYS_MUTEX_LOCK( MUTEX_IO );
-    if ((fptr = tmpfile())) 
-      ctop_int(CTXTc 2, xsb_intern_fileptr(CTXTc fptr, "TMPFILE_OPEN",
-					   "TMPFILE","wb+",CURRENT_CHARSET));
+#if defined(USE_UNGETC_BUFFER) || defined(USE_GETC_UNGETC_BUFFER)
+    /* Discard lookahead retained for the previous stream on this worker. */
+    unbuffind = 0;
+#endif
+    if ((fptr = tmpfile())) {
+      int port = xsb_intern_fileptr(CTXTc fptr,"TMPFILE_OPEN","TMPFILE","wb+",CURRENT_CHARSET);
+      if (port < 0) fclose(fptr);
+      ctop_int(CTXTc 2,port);
+    }
     else
       ctop_int(CTXTc 2, -1);
     SYS_MUTEX_UNLOCK( MUTEX_IO );
@@ -793,7 +816,13 @@ inline static xsbBool file_function(CTXTdecl)
   case STREAM_PROPERTY: {
     int stream;
     stream = (int)ptoc_int(CTXTc 2);
+    if (stream < 0 || stream >= MAX_OPEN_FILES) return FALSE;
     XSB_STREAM_LOCK(stream);
+    /* Another engine may close the stream after the Prolog validity check. */
+    if (open_files[stream].file_ptr == NULL) {
+      XSB_STREAM_UNLOCK(stream);
+      return FALSE;
+    }
     switch (ptoc_int(CTXTc 3)) {
 
       /* Type, Repos, eof_actions are all currently functions of class */

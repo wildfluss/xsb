@@ -1,0 +1,23 @@
+test :- wave,writeln(read_flags_ok).
+test_long :- repeat_test(8,read_flags:wave),writeln(read_flags_long_ok).
+wave :-
+    message_queue_create(Queue),
+    call_cleanup(run_workers(2,read_flags:worker(Queue)),safe_destroy_queue(Queue)).
+worker(Queue,1) :-
+    stat_flag(114,OldQuoted),stat_flag(115,OldVariables),
+    stat_set_flag(114,1),stat_set_flag(115,1),
+    call_cleanup(atom_reader(Queue),restore_flags(OldQuoted,OldVariables)).
+worker(Queue,2) :-
+    thread_get_message(Queue,ready),
+    call_cleanup(ordinary_reader,thread_send_message(Queue,done)).
+atom_reader(Queue) :-
+    thread_send_message(Queue,ready),
+    parse(pair(value,'Variable')),
+    thread_get_message(Queue,done).
+ordinary_reader :-
+    stat_flag(114,Quoted),stat_flag(115,Variables),must(Quoted==0),must(Variables==0),
+    parse(pair(Chars,Variable)),must(Chars==[118,97,108,117,101]),must(var(Variable)).
+parse(Term) :-
+    open(atom('pair("value",Variable).'),read,Stream),
+    call_cleanup(read(Stream,Term),close(Stream)).
+restore_flags(Quoted,Variables) :- stat_set_flag(114,Quoted),stat_set_flag(115,Variables).

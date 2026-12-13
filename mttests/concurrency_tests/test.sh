@@ -22,3 +22,15 @@ for entry in test test_long; do
         "$xsb" --noprompt --quietload --nobanner --max_threads 3 --max_mqueues 128 \
         -e "catch(((compile(mt_test_support),compile(private_queue_reuse),[private_queue_reuse],private_queue_reuse:$entry) -> halt(0) ; halt(1)), E, (writeln(E),halt(1)))."
 done
+
+for case in socket_threads socket_recovery; do
+    for entry in test test_long; do
+        marker=${case}_ok
+        if [ "$case" = socket_recovery ] && [ "$entry" = test_long ]; then
+            marker=socket_recovery_long_ok
+        fi
+        python3 ../run_verified.py --timeout 120 --forbid 'Error (thread ' --expect "$marker" -- \
+            "$xsb" --noprompt --quietload --nobanner --max_threads 40 --max_mqueues 128 \
+            -e "catch(((compile(mt_test_support),compile($case),[$case],$case:$entry) -> halt(0) ; halt(1)), E, (writeln(E),halt(1)))."
+    done
+done

@@ -112,6 +112,7 @@ static int checkslot (void);
 
 /* define the structure for select call */
 static struct connection_t {
+  unsigned long generation;
   char *connection_name;
   int maximum_fd;
   int empty_flag;
@@ -126,7 +127,17 @@ static struct connection_t {
   int *exception_fds; 	/* array of exception fds */
 } connections[MAXCONNECT];
 
-static char *get_host_IP(char *host_name_or_IP) {
+static double socket_clock(void) {
+#ifdef WIN_NT
+  return (double)GetTickCount64()/1000.0;
+#else
+  struct timespec now;
+  clock_gettime(CLOCK_MONOTONIC,&now);
+  return (double)now.tv_sec + (double)now.tv_nsec/1000000000.0;
+#endif
+}
+
+static char *get_host_IP(CTXTdeclc char *host_name_or_IP, char *address) {
   struct hostent *host_struct;
   struct in_addr *ptr;
   char **listptr;
@@ -136,6 +147,7 @@ static char *get_host_IP(char *host_name_or_IP) {
      gethostbyname */
   if (IS_IP_ADDR(host_name_or_IP))
     return(host_name_or_IP);
+  SYS_MUTEX_LOCK(MUTEX_SOCKETS);
   host_struct = gethostbyname(host_name_or_IP);
 
   if( host_struct == NULL )
@@ -150,15 +162,19 @@ static char *get_host_IP(char *host_name_or_IP) {
 	error = "socket: temporary error" ;
       else
 	error = "socket: unknown error" ;
+      SYS_MUTEX_UNLOCK(MUTEX_SOCKETS);
       xsb_abort( error ) ;
     }
   
   listptr = host_struct->h_addr_list;
 
   if ((ptr = (struct in_addr *) *listptr++) != NULL) {
-    xsb_mesg(" IP address: %s", inet_ntoa(*ptr));
-    return(inet_ntoa(*ptr));
+    /* Copy libc's shared result while protected; never return its buffer. */
+    strcpy(address,inet_ntoa(*ptr));
+    SYS_MUTEX_UNLOCK(MUTEX_SOCKETS);
+    return address;
   }
+  SYS_MUTEX_UNLOCK(MUTEX_SOCKETS);
   return NULL;
 }
 
@@ -302,6 +318,7 @@ static int socket_accept(CTXTdeclc SOCKET *sock_handle, int timeout) {
 }
 
 static int socket_connect(CTXTdeclc int *rc, int timeout) {
+  char address[16];
   int error;
   socklen_t len;
   SOCKET sock_handle;
@@ -320,7 +337,7 @@ static int socket_connect(CTXTdeclc int *rc, int timeout) {
   socket_addr.sin_port = htons((unsigned short)portnum);
   socket_addr.sin_family = AF_INET;
   socket_addr.sin_addr.s_addr =
-    inet_addr((char*)get_host_IP(ptoc_string(CTXTc 5)));
+    inet_addr(get_host_IP(CTXTc ptoc_string(CTXTc 5),address));
 
      
   if (timeout > 0) {
@@ -463,6 +480,23 @@ xsbBool xsb_socket_request(CTXTdecl)
   char char_read;
 
   switch (ptoc_int(CTXTc 1)) {
+#ifdef XSB_QUEUE_AUDIT
+  case SOCKET_AUDIT: {
+    int active = 0, handles = 0, i;
+    SYS_MUTEX_LOCK(MUTEX_SOCKETS);
+    for (i=0; i<MAXCONNECT; i++) if (!connections[i].empty_flag && connections[i].connection_name) active++;
+    SYS_MUTEX_UNLOCK(MUTEX_SOCKETS);
+#ifdef WIN_NT
+    DWORD count;
+    if (!GetProcessHandleCount(GetCurrentProcess(),&count)) xsb_abort("socket handle snapshot failed");
+    handles = (int)count;
+#else
+    for (i=0; i<FD_SETSIZE; i++) if (fcntl(i,F_GETFD) != -1) handles++;
+#endif
+    ctop_int(CTXTc 5,active); ctop_int(CTXTc 6,handles);
+    return TRUE;
+  }
+#endif
   case SOCKET_ROOT: /* this is the socket() request */
     /* socket_request(SOCKET_ROOT,+domain,-socket_fd,-Error,_,_,_) 
        Currently only AF_INET domain */
@@ -735,14 +769,18 @@ xsbBool xsb_socket_request(CTXTdecl)
     
     /* initialize the array of connect_t structure for select call */	
     init_connections(CTXT); 
+    /* Validate before publishing or locking: errors must leave no partial slot. */
+    getsize(R_sockfd); getsize(W_sockfd); getsize(E_sockfd);
     
     SYS_MUTEX_LOCK(MUTEX_SOCKETS);
     /* check whether the same connection name exists */
     for (i=0;i<MAXCONNECT;i++) {
       if ((connections[i].empty_flag==FALSE) &&
-	  (strcmp(connection_name,connections[i].connection_name)==0)) 	
+	  (strcmp(connection_name,connections[i].connection_name)==0)) {
+        SYS_MUTEX_UNLOCK(MUTEX_SOCKETS);
 	xsb_abort("[SOCKET_SET_SELECT] Connection `%s' already exists!",
 		  connection_name);
+      }
     }
     
     /* check whether there is empty slot left for connection */	
@@ -750,6 +788,7 @@ xsbBool xsb_socket_request(CTXTdecl)
       if (connections[connection_count].connection_name == NULL) {
 	connections[connection_count].connection_name = connection_name;
 	connections[connection_count].empty_flag = FALSE;
+	connections[connection_count].generation++;
 	
 	/* call the utility function separately to take the fds in */
 	list_sockfd(R_sockfd, &connections[connection_count].readset,
@@ -764,11 +803,14 @@ xsbBool xsb_socket_request(CTXTdecl)
 	
 	connections[connection_count].maximum_fd =
 	  xsb_max(xsb_max(rmax_fd,wmax_fd), emax_fd);
-      } else 
-	/* if this one is reached, it is probably a bug */
+      } else {
+        SYS_MUTEX_UNLOCK(MUTEX_SOCKETS);
 	xsb_abort("[SOCKET_SET_SELECT] All connections are busy!");
-    } else
+      }
+    } else {
+      SYS_MUTEX_UNLOCK(MUTEX_SOCKETS);
       xsb_abort("[SOCKET_SET_SELECT] Max number of collections exceeded!");
+    }
     SYS_MUTEX_UNLOCK(MUTEX_SOCKETS);
     
     return TRUE;
@@ -789,6 +831,11 @@ xsbBool xsb_socket_request(CTXTdecl)
     struct timeval *tv;
     prolog_term timeout_term;
     int timeout =0;
+    double deadline;
+    struct timeval interval;
+    struct connection_t snapshot;
+    int read_fds[FD_SETSIZE], write_fds[FD_SETSIZE], exception_fds[FD_SETSIZE];
+    fd_set ready_read, ready_write, ready_exception;
     int connectname_found = FALSE;
     int count=0;			
 
@@ -798,11 +845,14 @@ xsbBool xsb_socket_request(CTXTdecl)
     if (isointeger(timeout_term)) {
       timeout = (int)oint_val(timeout_term);
       /* initialize tv */
-      tv = (struct timeval *)mem_alloc(sizeof(struct timeval),LEAK_SPACE);
-      tv->tv_sec = timeout;
-      tv->tv_usec = 0;
+      if (timeout < 0) {
+        SYS_MUTEX_UNLOCK(MUTEX_SOCKETS);
+        xsb_abort("[SOCKET_SELECT] timeout must be nonnegative");
+      }
+      tv = &interval;
+      deadline = socket_clock() + timeout;
     } else
-      tv = NULL; /* no timeouts */
+      { tv = NULL; deadline = 0; } /* no overall timeout */
 
     /* initialize the prolog term */ 
     Avail_rsockfds = p2p_new(CTXT);
@@ -835,23 +885,53 @@ xsbBool xsb_socket_request(CTXTdecl)
 	} 
       }
     }
-    if( i >= MAXCONNECT )  /* if no matching connection_name */
+    if( i >= MAXCONNECT ) { /* no matching connection_name */
+      SYS_MUTEX_UNLOCK(MUTEX_SOCKETS);
       xsb_abort("[SOCKET_SELECT] connection `%s' doesn't exist",
-		connection_name); 
+		connection_name);
+    }
     
     /* compute maxfd for select call */
     maxfd = connections[count].maximum_fd + 1;
 
     /* FD_SET all sockets */
     set_sockfd( CTXTc count );
+    snapshot = connections[count];
+    if (snapshot.sizer) memcpy(read_fds,snapshot.read_fds,sizeof(int)*snapshot.sizer);
+    if (snapshot.sizew) memcpy(write_fds,snapshot.write_fds,sizeof(int)*snapshot.sizew);
+    if (snapshot.sizee) memcpy(exception_fds,snapshot.exception_fds,sizeof(int)*snapshot.sizee);
+    SYS_MUTEX_UNLOCK(MUTEX_SOCKETS);
 
-    /* test whether the socket fd is available */
-    rc = select(maxfd, &connections[count].readset, 
-		&connections[count].writeset,
-		&connections[count].exceptionset, tv);
+    /* A blocked connection must not hold the process-wide registry lock.
+     * Use owned descriptor snapshots, and bounded waits so destruction and
+     * thread interruption can be observed even for an unlimited select. */
+    for (;;) {
+      double remaining = tv ? deadline-socket_clock() : 0.05;
+      double slice = remaining < 0.05 ? remaining : 0.05;
+      int retired;
+      if (slice < 0) slice = 0;
+      SYS_MUTEX_LOCK(MUTEX_SOCKETS);
+      retired = connections[count].empty_flag ||
+                connections[count].generation != snapshot.generation;
+      SYS_MUTEX_UNLOCK(MUTEX_SOCKETS);
+      if (retired)
+        xsb_abort("[SOCKET_SELECT] connection `%s' was destroyed while waiting",connection_name);
+      if (xsb_thread_interrupt_pending(CTXT)) {
+        ecode = EINTR;
+        break;
+      }
+      interval.tv_sec = 0;
+      interval.tv_usec = (long)(slice*1000000);
+      ready_read = snapshot.readset;
+      ready_write = snapshot.writeset;
+      ready_exception = snapshot.exceptionset;
+      rc = select(maxfd,&ready_read,&ready_write,&ready_exception,&interval);
+      if (rc != 0 || (tv && socket_clock() >= deadline)) break;
+    }
     
     /* error handling */	
-    if (rc == 0)     /* timed out */
+    if (ecode == EINTR) { /* allow the emulator to run its pending handler */ }
+    else if (rc == 0)     /* timed out */
       ecode = TIMEOUT_ERR;
     else if (SOCKET_OP_FAILED(rc)) {
       perror("SOCKET_SELECT");
@@ -860,18 +940,12 @@ xsbBool xsb_socket_request(CTXTdecl)
       ecode = SOCK_OK;
 	 
       /* call the utility function to return the available socket fds */
-      test_ready(CTXTc &Avail_rsockfds_tail, &connections[count].readset,
-		 connections[count].read_fds,connections[count].sizer);
+      test_ready(CTXTc &Avail_rsockfds_tail, &ready_read,read_fds,snapshot.sizer);
 
-      test_ready(CTXTc &Avail_wsockfds_tail, &connections[count].writeset,
-		 connections[count].write_fds,connections[count].sizew);
+      test_ready(CTXTc &Avail_wsockfds_tail, &ready_write,write_fds,snapshot.sizew);
 
-      test_ready(CTXTc &Avail_esockfds_tail,&connections[count].exceptionset,
-		 connections[count].exception_fds,connections[count].sizee);
+      test_ready(CTXTc &Avail_esockfds_tail,&ready_exception,exception_fds,snapshot.sizee);
     }
-    SYS_MUTEX_UNLOCK(MUTEX_SOCKETS);
-
-    if (tv) mem_dealloc((struct timeval *)tv,sizeof(struct timeval),LEAK_SPACE);
     SQUASH_LINUX_COMPILER_WARN(connectname_found) ; 
     return set_error_code(CTXTc ecode, 7, "SOCKET_SELECT");
   }
@@ -939,12 +1013,11 @@ static void init_connections(CTXTdecl)
   SYS_MUTEX_UNLOCK(MUTEX_SOCKETS);
 }
 
-/* FD_SET the socket fds */
+/* FD_SET the socket fds; caller holds MUTEX_SOCKETS (not recursive). */
 static void set_sockfd(CTXTdeclc int count)
 {
   int i;
   
-  SYS_MUTEX_LOCK(MUTEX_SOCKETS);
   FD_ZERO(&connections[count].readset);
   FD_ZERO(&connections[count].writeset);
   FD_ZERO(&connections[count].exceptionset);
@@ -964,7 +1037,6 @@ static void set_sockfd(CTXTdeclc int count)
     FD_SET(connections[count].exception_fds[i],
 	   &connections[count].exceptionset);
   }
-  SYS_MUTEX_UNLOCK(MUTEX_SOCKETS);
 }
 
 /* utility function to take the user specified fds in and prepare for
@@ -977,8 +1049,10 @@ static xsbBool list_sockfd(prolog_term list, fd_set *fdset, int *max_fd,
   prolog_term local=list;
   prolog_term head;
 
+  /* getsize validates the list, descriptor range and FD_SETSIZE bound. */
   *size = getsize(local);
-  *fds = (int*)mem_alloc(sizeof(int)*(*size),OTHER_SPACE);
+  /* mem_dealloc skips zero-sized blocks, so empty lists must not allocate. */
+  *fds = *size ? (int*)mem_alloc(sizeof(int)*(*size),OTHER_SPACE) : NULL;
 
   while (!isnil(list)) {
     head = p2p_car(list);
@@ -1036,15 +1110,19 @@ static void select_destroy(CTXTdeclc char *connection_name)
 	connections[i].maximum_fd = 0;
 
 	/* free the fds obtained by mem_alloc() */
-	mem_dealloc(connections[i].read_fds,connections[i].sizer,OTHER_SPACE);
-	mem_dealloc(connections[i].write_fds,connections[i].sizew,OTHER_SPACE);
-	mem_dealloc(connections[i].exception_fds,connections[i].sizee,OTHER_SPACE); 
+	mem_dealloc(connections[i].read_fds,sizeof(int)*connections[i].sizer,OTHER_SPACE);
+	mem_dealloc(connections[i].write_fds,sizeof(int)*connections[i].sizew,OTHER_SPACE);
+	mem_dealloc(connections[i].exception_fds,sizeof(int)*connections[i].sizee,OTHER_SPACE);
+        connections[i].read_fds = NULL;
+        connections[i].write_fds = NULL;
+        connections[i].exception_fds = NULL;
       
 	connections[i].sizer = 0;
 	connections[i].sizew = 0 ;
 	connections[i].sizee = 0 ;
 
 	connections[i].empty_flag = TRUE; /* set the destroyed slot to empty */
+	connections[i].generation++;
 	break;
       }
     }
@@ -1075,11 +1153,19 @@ static int getsize (prolog_term list)
   prolog_term head;
 
   while (!isnil(list)) {
+    if (!islist(list))
+      xsb_abort("[SOCKET_SET_SELECT] descriptors must be a proper list");
     head = p2p_car(list);
     if(!(isinteger(head)))
       xsb_abort("A non-integer socket descriptor encountered in a socket operation");
     list = p2p_cdr(list);
     size++;
+    if (size > FD_SETSIZE)
+      xsb_abort("[SOCKET_SET_SELECT] too many descriptors");
+#ifndef WIN_NT
+    if (p2c_int(head) < 0 || p2c_int(head) >= FD_SETSIZE)
+      xsb_abort("[SOCKET_SET_SELECT] descriptor is outside FD_SETSIZE");
+#endif
   }
 
   return size;

@@ -69,6 +69,9 @@
 //extern FILE *logfile;
 
 stream_record open_files[MAX_OPEN_FILES]; /* open file table, protected by MUTEX IO */
+#ifdef MULTI_THREAD
+pthread_mutex_t open_files_owner_mutex = PTHREAD_MUTEX_INITIALIZER;
+#endif
 
 // static FILE *fptr;			/* working variable */
     
@@ -295,7 +298,9 @@ xsbBool fmt_write(CTXTdecl)
 		     0);  /* write    	      	     */
   xsb_segfault_message =
     "++FMT_WRITE: Argument type doesn't match format specifier\n";
+#ifndef MULTI_THREAD
   signal(SIGSEGV, &xsb_segfault_catcher);
+#endif
   
   i=0;
   while (i <= Arity) {
@@ -368,7 +373,9 @@ xsbBool fmt_write(CTXTdecl)
 
  EXIT_WRITE:
   xsb_segfault_message = xsb_default_segfault_msg;
+#ifndef MULTI_THREAD
   signal(SIGSEGV, xsb_default_segfault_handler);
+#endif
   
   mem_dealloc(current_fmt_spec,sizeof(struct fmt_spec),LEAK_SPACE);
   return TRUE;
@@ -462,7 +469,9 @@ xsbBool fmt_write_string(CTXTdecl)
 		     0); /* write     	      	     */
   xsb_segfault_message =
     "++FMT_WRITE_STRING: Argument type doesn't match format specifier\n";
+#ifndef MULTI_THREAD
   signal(SIGSEGV, &xsb_segfault_catcher);
+#endif
   
   i=0;
   while (i <= Arity) {
@@ -536,7 +545,9 @@ xsbBool fmt_write_string(CTXTdecl)
 
  EXIT_WRITE_STRING:
   xsb_segfault_message = xsb_default_segfault_msg;
+#ifndef MULTI_THREAD
   signal(SIGSEGV, xsb_default_segfault_handler);
+#endif
 
   mem_dealloc(current_fmt_spec,sizeof(struct fmt_spec),LEAK_SPACE);
   /* fmt_write_string is used in places where interning of the string is needed
@@ -756,10 +767,14 @@ is just a stack of operands. They are Prolog terms. (How to handle
 variables remains to be seen.)
 ***/
 
-/* prevpsc is kept as an optimization to save a lookup in prolog.  If
-   it has changed, it is reset to 0.  So it doesn't need to be
-   protected for multithreading, since it is self-correcting. */
+/* The previous predicate belongs to this reader's thread. Returning another
+   reader's PSC between the comparison and assignment can corrupt a load. */
+#ifdef MULTI_THREAD
+#define prevpsc (th->_read_prevpsc)
+#else
 static Psc prevpsc = 0;
+CPtr read_canonical_return_location;
+#endif
 
 
 /* ----- handle read_cannonical errors: print msg and scan to end -----	*/
@@ -786,11 +801,15 @@ static int read_can_error(CTXTdeclc int stream, int prevchar, Cell prologvar, in
 {
   char *ptr;
   char message[256];
-  snprintf(message,255,"[read_canonical] syntax issue on line %" Intfmt " at position %" Intfmt " in file %s; before:",
+
+  if (stream >= 0)
+    snprintf(message,255,"[read_canonical] syntax issue on line %" Intfmt " at position %" Intfmt " in file %s; before:",
 	   open_files[stream].line_number + 1,
 	   ftell(fileptr(stream)) - open_files[stream].pos_at_line,
 	   open_files[stream].file_name
 	   );
+  else
+    snprintf(message,255,"[read_canonical] syntax issue in string stream; before:");
   xsb_warn(CTXTc message);	   
   while ((token->type != TK_EOC) && (token->type != TK_EOF)) {
     ptr = token->value;
@@ -881,12 +900,6 @@ int read_canonical(CTXTdecl)
   ctop_addr(3,read_canonical_term(CTXTc tempfp, 1));
   return TRUE;
 }
-
-#ifndef MULTI_THREAD
-CPtr read_canonical_return_location;
-#else
-pthread_mutex_t open_files_owner_mutex = PTHREAD_MUTEX_INITIALIZER;
-#endif
 
 Cell read_canonical_return_var(CTXTdeclc int code) {
   switch (code) {
@@ -1565,16 +1578,42 @@ void  next_format_substr(CTXTdeclc char *format, struct next_fmt_state *fmt_stat
   return;
 }
 
-/* TLS: changed the name of this function.  Here we are just checking
-   whether a file pointer is present or not, rather than a file and
-   I/O mode, as below. */
+/* Table scans must not wait on a reader that can itself need a process or
+   I/O-table mutex held by the opener. Leave busy slots to their owners. */
+static int try_lock_stream_slot(CTXTdeclc int i) {
+#ifdef MULTI_THREAD
+  if (pthread_mutex_trylock(OPENFILES_MUTEX(i)) != 0) return FALSE;
+  SET_OPENFILES_MUTEX_OWNER(i,xsb_thread_id);
+#endif
+  return TRUE;
+}
+
+/* Return an unused slot with its mutex held, so all kinds of openers use
+   the same reservation protocol despite holding different outer mutexes. */
+static int lock_unused_stream(CTXTdeclc const char *context) {
+  int i;
+  for (i=MIN_USR_OPEN_FILE; i < MAX_OPEN_FILES; i++) {
+    if (!try_lock_stream_slot(CTXTc i)) continue;
+    if (open_files[i].file_ptr == NULL) return i;
+    XSB_STREAM_UNLOCK(i);
+  }
+  xsb_warn(CTXTc "[%s] Too many open files", context);
+  return -1;
+}
+
+static void initialize_stream_slot(int i, FILE *fptr, char *name, char mode, int charset) {
+  open_files[i].file_name = string_find(name,1);
+  open_files[i].line_number = 0;
+  open_files[i].pos_at_line = 0;
+  open_files[i].io_mode = mode;
+  open_files[i].charset = charset;
+  open_files[i].file_ptr = fptr;
+}
 
 int xsb_intern_fileptr(CTXTdeclc FILE *fptr, char *context,char* name,char *strmode, int charset)
 {
   int i;
   char mode = '\0';
-
-  /*printf("xsb_intern_fileptr %x %s %s %s %d\n",fptr,context,name,strmode,charset);*/
 
   if (!fptr) return -1;
 
@@ -1591,22 +1630,12 @@ int xsb_intern_fileptr(CTXTdeclc FILE *fptr, char *context,char* name,char *strm
   else if (!strcmp(strmode,"ab+") || !strcmp(strmode,"a+") || !strcmp(strmode,"a+b"))
     mode = 'b'; /* (i.e. a+) */
 
-  for (i=MIN_USR_OPEN_FILE; i < MAX_OPEN_FILES && open_files[i].file_ptr != NULL; i++);
-  if (i == MAX_OPEN_FILES) {
-    xsb_warn(CTXTc "[%s] Too many open files", context);
-    return -1;
-  } else {
-    open_files[i].file_ptr = fptr;
-    open_files[i].file_name = string_find(name,1);
-    open_files[i].line_number = 0;
-    open_files[i].pos_at_line = 0;
-    open_files[i].io_mode = mode;
-    open_files[i].charset = charset;
-    return i;
-  }
+  i = lock_unused_stream(CTXTc context);
+  if (i < 0) return -1;
+  initialize_stream_slot(i,fptr,name,mode,charset);
+  XSB_STREAM_UNLOCK(i);
+  return i;
 }
-
-/* static int open_files_high_water = MIN_USR_OPEN_FILE+1;*/
 
 /* Takes a file address, and mode and returns an ioport (in third
    argument) along with success/error.  The nonsense in the beginning
@@ -1616,11 +1645,9 @@ int xsb_intern_fileptr(CTXTdeclc FILE *fptr, char *context,char* name,char *strm
 int xsb_intern_file(CTXTdeclc char *context,char *addr, int *ioport,char *strmode,int opennew)
 {
   FILE *fptr;			/* working variable */
-  int i, first_null, stream_found; 
+  int i;
   char mode = '\0';
 
-  /*  printf("xif Context %s Addr %s strmode %s\n",context,addr,strmode);*/
-  
   if (!strcmp(strmode,"rb") || !strcmp(strmode,"r"))
     mode = 'r';
   else if (!strcmp(strmode,"wb")  || !strcmp(strmode,"w"))
@@ -1634,44 +1661,26 @@ int xsb_intern_file(CTXTdeclc char *context,char *addr, int *ioport,char *strmod
   else if (!strcmp(strmode,"ab+") || !strcmp(strmode,"a+") || !strcmp(strmode,"a+b"))
     mode = 'b'; /* (i.e. a+) */
 
-  for (i=MIN_USR_OPEN_FILE, stream_found = -1, first_null = -1; 
-       i < MAX_OPEN_FILES; 
-       i++) {
-    if (open_files[i].file_ptr != NULL) {
-      if (!opennew && open_files[i].file_name != NULL &&
-	  !strcmp(addr,open_files[i].file_name) && 
-	  open_files[i].io_mode == mode) {
-	stream_found = i;
-	break;
-      } } else if (first_null < 0) {first_null = i; if (opennew) break;}
+  if (!opennew) {
+    for (i=MIN_USR_OPEN_FILE; i < MAX_OPEN_FILES; i++) {
+      int found;
+      if (!try_lock_stream_slot(CTXTc i)) continue;
+      found = open_files[i].file_ptr != NULL && open_files[i].file_name != NULL &&
+              !strcmp(addr,open_files[i].file_name) && open_files[i].io_mode == mode;
+      XSB_STREAM_UNLOCK(i);
+      if (found) {
+        *ioport = i;
+        return 0;
+      }
+    }
   }
-
-  /*
-  printf("stream_found %d file_ptr %x file_name %s first_null %d\n",
-	 stream_found,open_files[stream_found].file_ptr,
-	 open_files[stream_found].file_name,first_null);
-  */
-
-  if (stream_found < 0 && first_null < 0) {
-  for (i=MIN_USR_OPEN_FILE; 
-       i < MAX_OPEN_FILES ;
-       i++) printf("File Ptr %p Name %s\n",open_files[i].file_ptr, open_files[i].file_name);
-
-    xsb_warn(CTXTc "[%s] Too many open files", context);
-    *ioport = 0;
-    return -1;
-  }
-  else if (stream_found >= 0) { /* File already interned */
-    fptr = open_files[i].file_ptr;
-    *ioport = stream_found;
-    return 0;
-  } 
-  else { /* try to intern new file */
+  { /* Reserve a slot before fopen can create or truncate the destination. */
     struct stat_buff_type stat_buff;
     int retcode;
+    i = lock_unused_stream(CTXTc context);
+    if (i < 0) {*ioport = 0; return -1;}
     fptr = fopen(addr, strmode);
-    //    fprintf(logfile,"opening: %s (%s)\n",addr,strmode);
-    if (!fptr) {*ioport = 0; return -1;}
+    if (!fptr) {XSB_STREAM_UNLOCK(i); *ioport = 0; return -1;}
     if (flags[LOG_ALL_FILES_USED]) {
       char current_dir[MAX_CMD_LEN];
       char *dummy; /* to squash warnings */
@@ -1682,13 +1691,9 @@ int xsb_intern_file(CTXTdeclc char *context,char *addr, int *ioport,char *strmod
     if (!(retcode= stat_function(addr, &stat_buff)) && !S_ISDIR(stat_buff.st_mode)) {
 	/* file exists and isn't a dir */
       clearerr(fptr);  // somehow needed?
-      open_files[first_null].file_ptr = fptr;
-      open_files[first_null].file_name = string_find(addr,1);
-      open_files[first_null].line_number = 0;
-      open_files[first_null].pos_at_line = 0;
-      open_files[first_null].io_mode = mode;
-      open_files[first_null].charset = CURRENT_CHARSET;
-      *ioport = first_null;
+      initialize_stream_slot(i,fptr,addr,mode,CURRENT_CHARSET);
+      XSB_STREAM_UNLOCK(i);
+      *ioport = i;
       return 0;
     }  else {
       if (retcode) {
@@ -1696,6 +1701,7 @@ int xsb_intern_file(CTXTdeclc char *context,char *addr, int *ioport,char *strmod
 		 addr,strerror(errno));
       } else xsb_warn(CTXTc "FILE_OPEN: File %s is a directory, cannot open!", addr);
       fclose(fptr);
+      XSB_STREAM_UNLOCK(i);
       return -1;
     }
   }

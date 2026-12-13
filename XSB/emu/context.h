@@ -595,6 +595,9 @@ struct hashtable * _incr_hashtable_chain;
 struct xsb_native_cleanup *_native_cleanups;
 int _native_cleanup_running;
 
+  VarString _string_input, _string_subst, _string_output;
+  Psc _read_prevpsc;
+
 } ;
 
 

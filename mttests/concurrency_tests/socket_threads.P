@@ -1,0 +1,32 @@
+test :- repeat_test(10,socket_threads:round), writeln(socket_threads_ok).
+test_long :- repeat_test(5,socket_threads:test).
+round :-
+    socket(Sock,0), socket_bind(Sock,0,0), socket_listen(Sock,1,0),
+    socket_set_select(mt_idle,[Sock],[],[]),
+    socket_set_select(mt_other,[],[],[]), message_queue_create(Control),
+    call_cleanup(cases(Control),
+        (message_queue_destroy(Control),socket_select_destroy(mt_idle),
+         socket_select_destroy(mt_other),socket_close(Sock,0))).
+cases(Control) :-
+    message_queue_create(Gate),
+    thread_create(wait_socket(mt_idle,Gate,Control),A),
+    thread_create(independent(mt_other,Gate,Control),B),
+    thread_get_message(Control,ready), thread_get_message(Control,ready),
+    thread_send_message(Gate,start), thread_send_message(Gate,start),
+    thread_get_message(Control,independent(Elapsed)),
+    join_all([A,B]), message_queue_destroy(Gate), must(Elapsed<0.5),
+    thread_create(cancelled_wait(mt_idle,Control),C),
+    thread_get_message(Control,ready), walltime(Start), thread_cancel(C),
+    thread_join(C,Status), walltime(End),
+    must(Status=cancelled(_)), must(End-Start<0.5).
+wait_socket(Name,Gate,Control) :-
+    thread_send_message(Control,ready), thread_get_message(Gate,start),
+    socket_select(Name,1,_,_,_,Error), must(Error=\=0).
+independent(Name,Gate,Control) :-
+    thread_send_message(Control,ready), thread_get_message(Gate,start),
+    walltime(Start), socket_select(Name,0,_,_,_,_),
+    walltime(End), Elapsed is End-Start,
+    thread_send_message(Control,independent(Elapsed)).
+cancelled_wait(Name,Control) :-
+    thread_send_message(Control,ready), socket_select(Name,10,_,_,_,_),
+    throw(socket_wait_not_cancelled).

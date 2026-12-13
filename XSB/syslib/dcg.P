@@ -211,6 +211,13 @@ set_dcg_terminal_functor(Module,F) :- atom(Module), atom(F),
 :- reset_dcg_mode.
 
 'C'(All,One,Rest) :- word(All,One,Rest).
+  /* Module initialization runs once, but word/3 is thread-private. Initialize
+     a fresh worker lazily without replacing an explicit empty string mode. */
+  'C'(All,One,Rest) :-
+      \+ num_words(_),
+      \+ clause(word(_,_,_),_),
+      reset_dcg_mode,
+      word(All,One,Rest).
 
 /*----------------------------------------------------------------------*/
 /*  phrase(P, L)	: list L can be parsed as a phrase of type P.	*/

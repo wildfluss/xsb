@@ -1,0 +1,21 @@
+/* Filename results must remain valid after the native parser returns. */
+:- import parse_filename/4 from machine.
+
+test :-
+    expect_parse('a/b/../c.d',Dir,c,d),
+    expect_parse('a/c.d',Dir,c,d),
+    expect_parse('plain','',plain,''),
+    expect_parse('archive.tar.gz','', 'archive.tar',gz),
+    expect_parse('.hidden','', '.hidden',''),
+    expect_parse('folder/.hidden.txt',_, '.hidden',txt),
+    expect_parse('folder/',_, '', ''),
+    expect_parse('space folder/name.pl',_,name,pl),
+    writeln('Filename lifetime tests passed').
+
+expect_parse(Path,Dir,Base,Extension) :-
+    ( parse_filename(Path,ActualDir,ActualBase,ActualExtension),
+      ActualDir=Dir, ActualBase=Base, ActualExtension=Extension -> true
+    ; throw(error(test_failed(filename_parts(Path)),
+        context(test_pathname_lifetime,
+            'The filename parser returned incorrect directory, name or extension parts.')))
+    ).
