@@ -1,7 +1,20 @@
 :- compiler_options([xpp_on]).
 #include "socket_defs_xsb.h"
 
-:- export tryN/5.
+:- export tryN/5, wait_for_listener/3.
+:- import file_read_line_atom/2, copyIOport/2 from file_io.
+:- import process_control/2 from shell.
+
+% Preserve the startup transcript while waiting for the flushed listen result.
+wait_for_listener(Output, Errors, Server) :-
+    (file_read_line_atom(Output, Line) ->
+        (atom_concat(socket_server_ready, _, Line) -> true
+        ; file_write(1, Line), wait_for_listener(Output, Errors, Server))
+    ; copyIOport(Errors, 1),
+      file_close(Output), file_close(Errors),
+      process_control(Server, wait),
+      abort('Socket test server exited before listening')
+    ).
 
 tryN(Attempts, Call, SuccessGoal, FailGoal, Ecode) :-
 	Attempts > 0,

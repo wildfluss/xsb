@@ -107,7 +107,7 @@ filter_list ()
 default_testlist="basic_tests prolog_tests retract_tests \
 	  table_tests ptq neg_tests sem_tests delay_tests \
 	  wfs_tests ai_tests attv_tests constraint_tests \
-          sub_tests io_tests regmatch_tests incremental_tests nonmt_tests \
+          sub_tests io_tests socket_tests regmatch_tests incremental_tests nonmt_tests \
           minizinc \
           json_tests \
 	  foreign_tests janus_tests"

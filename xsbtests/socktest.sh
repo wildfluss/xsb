@@ -68,5 +68,5 @@ fi
 
 installdir=$1
 
-testsuite.sh -only socket_tests  $config_opt $options \
-	    $windows_opt $installdir
+./testsuite.sh -only socket_tests  $config_opt $options \
+	    $windows_opt "$installdir"

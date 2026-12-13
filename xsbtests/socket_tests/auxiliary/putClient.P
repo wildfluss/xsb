@@ -3,7 +3,7 @@
 #include "timer_defs_xsb.h"
 #include "char_defs.h"
 
-:- ['auxiliary/auxdefs'].
+:- [auxdefs].
 :- import tryN/5 from auxdefs.
 
 :- import 

@@ -5,7 +5,7 @@
 
 #define Q_LENGTH  10
 
-:- ['auxiliary/auxdefs'].
+:- [auxdefs].
 :- import tryN/5 from auxdefs.
 
 
@@ -14,7 +14,7 @@
      socket_set_option/3,
      socket_close/2, socket_recv/3, socket_send/3 from socket.
 
-:- import fmt_write/3 from file_io.
+:- import fmt_write/3, file_flush/2 from file_io.
 
 
 %% Port on which the server is listening
@@ -37,6 +37,8 @@ server :-
 	
 	socket_listen(Sockfd0,Q_LENGTH, ErrListen),
 	writeln(socket_listen(sockfd0,Q_LENGTH, ErrListen)),
+	(ErrListen =:= SOCK_OK -> true ; socket_close(Sockfd0,_), fail),
+	writeln(socket_server_ready), file_flush(1,_),
 	
 	tryN(4,
 	     (set_timer(10),

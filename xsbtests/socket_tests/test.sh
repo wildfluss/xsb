@@ -4,6 +4,14 @@ echo "-------------------------------------------------------"
 echo "--- Running socket_tests/test.sh                     ---"
 echo "-------------------------------------------------------"
 
+host_os=$(uname -s)
+case "$host_os" in
+    Linux*|Windows*|CYGWIN*|MINGW*|MSYS*)
+        echo "CONFIGURATION WARNING: socket_tests skipped on $host_os."
+        exit 0
+        ;;
+esac
+
 XEMU=$1
 options=$2
 

@@ -3,8 +3,7 @@
 #include "timer_defs_xsb.h"
 #include "char_defs.h"
 
-:- ['auxiliary/auxdefs'].
-%%:- ['auxiliary/auxdefs'].
+:- [auxdefs].
 :- import tryN/5 from auxdefs.
 
 :- import 
@@ -45,7 +44,7 @@ client :-
 	socket(Sockfd1, Error2),
 	(Error2 =\= SOCK_OK
 	-> writeln('Cannot read from the server'),
-	    socket_close(Sockfd0,_), fail
+	    close(Sockptr0), fail
 	; true),
 	socket_set_option(Sockfd1,linger,SOCK_NOLINGER),
 	tryN(4,
@@ -56,21 +55,20 @@ client :-
 	     ),
 	     (
 	       writeln('Cannot connect to server'),
-	       socket_close(Sockfd0,_), socket_close(Sockfd1,_)
+	       close(Sockptr0), socket_close(Sockfd1,_)
 	     ),
 	     Ecode3
 	    ),
-	client_loop(Sockptr0, Sockptr1, Sockfd0, Sockfd1).
+	client_loop(Sockptr0, Sockptr1).
 client :- writeln('Client error: exiting...').
       
 
 
-client_loop(Sockptr0, Sockptr1, Sockfd0, Sockfd1) :-  
+client_loop(Sockptr0, Sockptr1) :-
   nl, writeln('Please enter goal: g(X). or h(X).  Type e. to finish. Goal: '), 
   read(0,Goal),
   ((Goal == 'e' ; Goal == end_of_file) ->
       !,
-      socket_close(Sockfd0, _ErrClose), socket_close(Sockfd1, _ErrClose1),
       close(Sockptr1), close(Sockptr0),
       nl, writeln('Exiting.'), true
   ;   
@@ -83,7 +81,7 @@ client_loop(Sockptr0, Sockptr1, Sockfd0, Sockfd1) :-
       (Answer==end_of_file ->  true
       ;
 	  (   Answer == 'end' 
-	  ->  client_loop(Sockptr0, Sockptr1, Sockfd0, Sockfd1)
+	  ->  client_loop(Sockptr0, Sockptr1)
 	  ;   
 	      write('    '),
 	      write(Answer), nl, 

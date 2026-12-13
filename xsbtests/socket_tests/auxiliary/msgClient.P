@@ -3,7 +3,7 @@
 #include "timer_defs_xsb.h"
 #include "char_defs.h"
 
-:- ['auxiliary/auxdefs'].
+:- [auxdefs].
 :- import tryN/5 from auxdefs.
 
 :- import 
@@ -21,7 +21,7 @@ machine(localhost).
 xsb_port(6022).
 
 client :-
-	writeln('starting client...'),
+	writeln('started client...'),
 	socket(Sockfd0, ErrCode),
 	(ErrCode =\= SOCK_OK
 	-> writeln('Cannot open write socket to the server.'), fail
