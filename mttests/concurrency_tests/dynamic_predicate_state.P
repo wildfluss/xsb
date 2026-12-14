@@ -1,0 +1,29 @@
+:- table state/1.
+:- dynamic state/1.
+test :- wave,writeln(dynamic_predicate_state_ok).
+test_long :- repeat_test(8,dynamic_predicate_state:wave),writeln(dynamic_predicate_state_long_ok).
+wave :- run_workers(8,dynamic_predicate_state:worker),cancel_wave.
+cancel_wave :-
+    message_queue_create(Ready),
+    call_cleanup(with_cancel_gate(Ready),safe_destroy_queue(Ready)).
+with_cancel_gate(Ready) :-
+    message_queue_create(Gate),
+    call_cleanup(with_worker(dynamic_predicate_state:cancelled_worker(Ready,Gate),Id,
+                             dynamic_predicate_state:cancel_and_join(Id,Ready)),
+                 safe_destroy_queue(Gate)).
+cancelled_worker(Ready,Gate) :-
+    assert(state(cancelled)),must(state(cancelled)),
+    thread_send_message(Ready,ready),thread_get_message(Gate,never).
+cancel_and_join(Id,Ready) :-
+    thread_get_message(Ready,ready),thread_cancel(Id),thread_join(Id,Status),
+    must(Status=cancelled(_)),must(ground(Status)).
+worker(N) :-
+    dynamic_pred_has_clauses(state(_),Empty),must(Empty=:=0),
+    table(as(dynamic_predicate_state:state/1,if_not_tabled)),
+    assert(state(N)),
+    dynamic_pred_has_clauses(state(_),Present),must(Present=:=1),
+    table(as(dynamic_predicate_state:state/1,if_not_tabled)),
+    must(state(N)),findall(Value,state(Value),Values),must(Values==[N]),
+    retractall(state(_)),
+    dynamic_pred_has_clauses(state(_),Cleared),must(Cleared=:=0),
+    abolish_table_subgoals(state(_)),must(\+ state(_)).

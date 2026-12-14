@@ -1,0 +1,29 @@
+:- dynamic pending_gc/2.
+:- thread_private pending_gc/2.
+
+test :- run_workers(8,dynamic_gc_counter_threads:worker),
+    writeln(dynamic_gc_counter_threads_ok).
+test_long :- repeat_test(2,dynamic_gc_counter_threads:wave),
+    writeln(dynamic_gc_counter_threads_long_ok).
+wave :- run_workers(8,dynamic_gc_counter_threads:worker).
+
+worker(N) :-
+    seed(1,2080,N),
+    remove(1,2060,N),
+    findall(I,pending_gc(N,I),Survivors),
+    must(length(Survivors,20)),
+    check_survivors(2061,2080,N),
+    must(\+ pending_gc(N,2060)),
+    gc_dynamic(_),
+    retractall(pending_gc(_,_)),
+    must(\+ pending_gc(_,_)).
+
+seed(I,Last,_) :- I>Last, !.
+seed(I,Last,N) :- assert(pending_gc(N,I)), J is I+1, seed(J,Last,N).
+remove(I,Last,_) :- I>Last, !.
+remove(I,Last,N) :- must(retract(pending_gc(N,I))),
+    J is I+1, remove(J,Last,N).
+check_survivors(I,Last,_) :- I>Last, !.
+check_survivors(I,Last,N) :-
+    findall(I,pending_gc(N,I),Found), must(Found==[I]),
+    J is I+1, check_survivors(J,Last,N).

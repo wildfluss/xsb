@@ -205,9 +205,9 @@ void total_stat(CTXTdeclc double elapstime) {
 
   pspacetot = 0;
   for (i=0; i<NUM_CATS_SPACE; i++) 
-    if (i != TABLE_SPACE && i != INCR_TABLE_SPACE) pspacetot += pspacesize[i];
+    if (i != TABLE_SPACE && i != INCR_TABLE_SPACE) pspacetot += mem_space_size(i);
 
-  total_table_space = pspacesize[TABLE_SPACE]+(pspacesize[INCR_TABLE_SPACE]-trieassert_alloc)
+  total_table_space = mem_space_size(TABLE_SPACE)+(mem_space_size(INCR_TABLE_SPACE)-trieassert_alloc)
     +de_space_alloc+dl_space_alloc+pnde_space_alloc;
 
   total_alloc = pspacetot + total_table_space + trieassert_alloc 
@@ -226,8 +226,8 @@ void total_stat(CTXTdeclc double elapstime) {
 	   trieassert_used,trieassert_alloc-trieassert_used);
 
   for (i=0; i<NUM_CATS_SPACE; i++) 
-    if (pspacesize[i] > 0 && i != TABLE_SPACE && i != INCR_TABLE_SPACE)
-      printf("    %s                           "NLoc15Int "\n",pspace_cat[i],pspacesize[i]);
+    if (mem_space_size(i) > 0 && i != TABLE_SPACE && i != INCR_TABLE_SPACE)
+      printf("    %s                           "NLoc15Int "\n",pspace_cat[i],mem_space_size(i));
 
   printf("  glob/loc space    "NLoc15Int " bytes: "NLoc15Int " in use, "NLoc15Int " free\n",
 	 glstack.size * K, glstack.size * K - gl_avail, gl_avail);
@@ -258,10 +258,10 @@ void total_stat(CTXTdeclc double elapstime) {
   printf("  SLG table space   "NLoc15Int " bytes: " NLoc15Int " in use, " NLoc15Int " free\n",	
 	 total_table_space, total_table_space - tablespace_sm_free, tablespace_sm_free);
 
-  if (pspacesize[INCR_TABLE_SPACE]) {
+  if (mem_space_size(INCR_TABLE_SPACE)) {
     printf("    Incr table space                       " NLoc15Int " allocated\n",
-	   pspacesize[INCR_TABLE_SPACE] + incr_tablespace_sm_alloc);
-    printf("      Hash space                           " NLoc15Int " allocated\n",pspacesize[INCR_TABLE_SPACE]);
+	   mem_space_size(INCR_TABLE_SPACE) + incr_tablespace_sm_alloc);
+    printf("      Hash space                           " NLoc15Int " allocated\n",mem_space_size(INCR_TABLE_SPACE));
 #ifdef DETAILED_STATISTICS
     printf("      Callnode spc  " NLoc15Int " bytes: " NLoc15Int " in use\n",
 	   NodeStats_SizeAllocNodes(tot_CallNode),NodeStats_SizeUsedNodes(tot_CallNode));
@@ -304,15 +304,15 @@ void total_stat(CTXTdeclc double elapstime) {
 	 NumSubOps_SubsumedCallEntry,		NumSubOps_CallToCompletedTable,
 	 NumSubOps_IdentifyRelevantAnswers,	NumSubOps_AnswerConsumption);
   {
-    UInteger ttl_ops = ans_chk_ins + NumSubOps_AnswerCheckInsert,
-	 	 ttl_ins = ans_inserts + NumSubOps_AnswerInsert;
+    UInteger ttl_ops = XSB_STAT_GET(ans_chk_ins) + NumSubOps_AnswerCheckInsert,
+      ttl_ins = XSB_STAT_GET(ans_inserts) + NumSubOps_AnswerInsert;
 
-    printf("  "NLocUInt " variant table call check/insert ops: \n",var_subg_chk_ins_gl);
+    printf("  "NLocUInt " variant table call check/insert ops: \n",XSB_STAT_GET(var_subg_chk_ins_gl));
     printf("    "NLocUInt " checks/inserts for tabled subgoals; "NLocUInt " checks/inserts for IDG leaf nodes \n",
-	   var_subg_chk_ins_gl-(dyn_incr_chk_ins_gl+2*incr_table_recomputations_gl),dyn_incr_chk_ins_gl);   
+	   XSB_STAT_GET(var_subg_chk_ins_gl)-(XSB_STAT_GET(dyn_incr_chk_ins_gl)+2*incr_table_recomputations_gl),XSB_STAT_GET(dyn_incr_chk_ins_gl));
     printf("    "NLocUInt " check/inserts for incremental recomputations\n",
 	   (UInteger) 2*incr_table_recomputations_gl);
-    printf("  "NLocUInt " distinct variant subgoals\n",var_subg_inserts_gl);
+    printf("  "NLocUInt " distinct variant subgoals\n",XSB_STAT_GET(var_subg_inserts_gl));
     printf("  "NLocUInt" answer check/insert ops: "NLocUInt " unique inserts, "NLocUInt" redundant.\n",
 	   ttl_ops, ttl_ins, ttl_ops - ttl_ins);
   }
@@ -333,21 +333,21 @@ void total_stat(CTXTdeclc double elapstime) {
       if (incr_table_recomputations_gl) {
 	printf("    incremental table recomputations "NLocint "\n",(long) incr_table_recomputations_gl);
       }
-      if (dyn_incr_chk_ins_gl) {
+      if (XSB_STAT_GET(dyn_incr_chk_ins_gl)) {
 	printf("    "NLocInt " call check/insert ops for incr dyn IDG nodes; "NLocInt " unique goals\n",
-	       dyn_incr_chk_ins_gl,dyn_incr_inserts_gl);
+	       XSB_STAT_GET(dyn_incr_chk_ins_gl),XSB_STAT_GET(dyn_incr_inserts_gl));
       }
     }
 
-  if (abol_subg_ctr == 1)
+  if (XSB_STAT_GET(abol_subg_ctr) == 1)
     printf("  1 tabled subgoal explicitly abolished\n");
-  else if (abol_subg_ctr > 1) 
-    printf("  "NLocUInt " tabled subgoals explicitly abolished\n",abol_subg_ctr);
+  else if (XSB_STAT_GET(abol_subg_ctr) > 1)
+    printf("  "NLocUInt " tabled subgoals explicitly abolished\n",XSB_STAT_GET(abol_subg_ctr));
 
-  if (abol_pred_ctr == 1) 
+  if (XSB_STAT_GET(abol_pred_ctr) == 1)
     printf("  1 tabled predicate explicitly abolished\n");
-  else if (abol_pred_ctr > 1) 
-    printf("  "NLocUInt " tabled predicates explicitly abolished\n",abol_pred_ctr);
+  else if (XSB_STAT_GET(abol_pred_ctr) > 1)
+    printf("  "NLocUInt " tabled predicates explicitly abolished\n",XSB_STAT_GET(abol_pred_ctr));
   print_abolish_table_statistics();
 
 #endif
@@ -491,15 +491,15 @@ void total_stat(CTXTdeclc double elapstime) {
 
   pspacetot = 0;
   for (i=0; i<NUM_CATS_SPACE; i++) 
-    if (i != TABLE_SPACE) pspacetot += pspacesize[i];
+    if (i != TABLE_SPACE) pspacetot += mem_space_size(i);
 
   total_alloc =
-    pspacetot  +  trieassert_alloc  +  pspacesize[TABLE_SPACE] +
+    pspacetot  +  trieassert_alloc  +  mem_space_size(TABLE_SPACE) +
     de_space_alloc + dl_space_alloc + pnde_space_alloc; 
 
   total_used  =
     pspacetot  +  trieassert_used  + 
-    pspacesize[TABLE_SPACE]-(tablespace_sm_alloc-tablespace_sm_used) +
+    mem_space_size(TABLE_SPACE)-(tablespace_sm_alloc-tablespace_sm_used) +
     de_space_used + dl_space_used;
 
 
@@ -512,11 +512,11 @@ void total_stat(CTXTdeclc double elapstime) {
     printf("    trie-asserted                     %15" Intfmt "         %15" Intfmt "\n",
 	   trieassert_used,trieassert_alloc-trieassert_used);
   for (i=0; i<NUM_CATS_SPACE; i++) 
-    if (pspacesize[i] > 0 && i != TABLE_SPACE)
-      printf("    %s                      %15" Intfmt "\n",pspace_cat[i],pspacesize[i]);
+    if (mem_space_size(i) > 0 && i != TABLE_SPACE)
+      printf("    %s                      %15" Intfmt "\n",pspace_cat[i],mem_space_size(i));
   printf("  SLG table space %15" Intfmt " bytes: %15" Intfmt " in use, %15" Intfmt " free\n",
-	 pspacesize[TABLE_SPACE]-trieassert_alloc,  
-	 pspacesize[TABLE_SPACE]-trieassert_alloc-(tablespace_sm_alloc-tablespace_sm_used),
+	 mem_space_size(TABLE_SPACE)-trieassert_alloc,
+	 mem_space_size(TABLE_SPACE)-trieassert_alloc-(tablespace_sm_alloc-tablespace_sm_used),
 	 tablespace_sm_alloc - tablespace_sm_used);
   printf("  Shared SLG table space %15" Intfmt " bytes: %15" Intfmt " in use, %15" Intfmt " free\n",
 	 shared_tablespace_sm_alloc,shared_tablespace_sm_used,
@@ -575,12 +575,13 @@ void total_stat(CTXTdeclc double elapstime) {
 	 NumSubOps_SubsumedCallEntry,		NumSubOps_CallToCompletedTable,
 	 NumSubOps_IdentifyRelevantAnswers,	NumSubOps_AnswerConsumption);
   {
-    size_t ttl_ops = ans_chk_ins + NumSubOps_AnswerCheckInsert,
-	  	  ttl_ins = ans_inserts + NumSubOps_AnswerInsert;
+    size_t ttl_ops = XSB_STAT_GET(ans_chk_ins) + NumSubOps_AnswerCheckInsert,
+      ttl_ins = XSB_STAT_GET(ans_inserts) + NumSubOps_AnswerInsert;
 
     printf("  %"UIntfmt" variant call check/insert ops: %"UIntfmt" producers, %"UIntfmt" variants.\n"
 	   "  %"UIntfmt" answer check/insert ops: %"UIntfmt" unique inserts, %"UIntfmt" redundant.\n",
-	   var_subg_chk_ins_gl, var_subg_inserts_gl, var_subg_chk_ins_gl - var_subg_inserts_gl,
+	   XSB_STAT_GET(var_subg_chk_ins_gl), XSB_STAT_GET(var_subg_inserts_gl),
+	   XSB_STAT_GET(var_subg_chk_ins_gl) - XSB_STAT_GET(var_subg_inserts_gl),
 	   ttl_ops, ttl_ins, ttl_ops - ttl_ins);
   }
 
@@ -592,15 +593,15 @@ void total_stat(CTXTdeclc double elapstime) {
     printf("\n");
   }
 
-    if (abol_subg_ctr == 1)
+    if (XSB_STAT_GET(abol_subg_ctr) == 1)
       printf("  1 tabled subgoal explicitly abolished\n");
-    else if (abol_subg_ctr > 1) 
-      printf("  %"UIntfmt" tabled subgoals explicitly abolished\n",abol_subg_ctr);
+    else if (XSB_STAT_GET(abol_subg_ctr) > 1)
+      printf("  %"UIntfmt" tabled subgoals explicitly abolished\n",XSB_STAT_GET(abol_subg_ctr));
 
-    if (abol_pred_ctr == 1) 
+    if (XSB_STAT_GET(abol_pred_ctr) == 1)
       printf("  1 tabled predicate explicitly abolished\n");
-    else if (abol_pred_ctr > 1) 
-      printf("  %"UIntfmt" tabled predicates explicitly abolished\n",abol_pred_ctr);
+    else if (XSB_STAT_GET(abol_pred_ctr) > 1)
+      printf("  %"UIntfmt" tabled predicates explicitly abolished\n",XSB_STAT_GET(abol_pred_ctr));
 
 #endif
 
@@ -631,17 +632,17 @@ void reset_stat_counters(void)
 {
    reset_subsumption_stats();
    //   reset_maximum_tablespace_stats();
-   ans_chk_ins = ans_inserts = 0;
-   var_subg_chk_ins_gl = var_subg_inserts_gl = 0;
-   dyn_incr_chk_ins_gl = dyn_incr_inserts_gl = 0;
-   abol_subg_ctr = abol_pred_ctr = abol_all_ctr = 0;   
+   XSB_STAT_SET(ans_chk_ins,0); XSB_STAT_SET(ans_inserts,0);
+   XSB_STAT_SET(var_subg_chk_ins_gl,0); XSB_STAT_SET(var_subg_inserts_gl,0);
+   XSB_STAT_SET(dyn_incr_chk_ins_gl,0); XSB_STAT_SET(dyn_incr_inserts_gl,0);
+   XSB_STAT_SET(abol_subg_ctr,0); XSB_STAT_SET(abol_pred_ctr,0); XSB_STAT_SET(abol_all_ctr,0);
    time_start_gl = cpu_time();
 }
 #else
 void reset_stat_counters(void)
 {
-   ans_chk_ins = ans_inserts = 0;
-   var_subg_chk_ins_gl = var_subg_inserts_gl = 0;
+   XSB_STAT_SET(ans_chk_ins,0); XSB_STAT_SET(ans_inserts,0);
+   XSB_STAT_SET(var_subg_chk_ins_gl,0); XSB_STAT_SET(var_subg_inserts_gl,0);
    time_start_gl = cpu_time();
 #ifdef SHARED_COMPL_TABLES
    num_suspends = 0;
@@ -791,12 +792,12 @@ void  get_statistics(CTXTdecl) {
   }
 
   case TABLE_OPS: {
-    UInteger ttl_ops = ans_chk_ins + NumSubOps_AnswerCheckInsert,
-	 	 ttl_ins = ans_inserts + NumSubOps_AnswerInsert;
+    UInteger ttl_ops = XSB_STAT_GET(ans_chk_ins) + NumSubOps_AnswerCheckInsert,
+      ttl_ins = XSB_STAT_GET(ans_inserts) + NumSubOps_AnswerInsert;
     ctop_int(CTXTc 4,NumSubOps_CallCheckInsert);
     ctop_int(CTXTc 5,NumSubOps_ProducerCall);
-    ctop_int(CTXTc 6,var_subg_chk_ins_gl);
-    ctop_int(CTXTc 7,var_subg_inserts_gl);
+    ctop_int(CTXTc 6,XSB_STAT_GET(var_subg_chk_ins_gl));
+    ctop_int(CTXTc 7,XSB_STAT_GET(var_subg_inserts_gl));
     ctop_int(CTXTc 8,ttl_ops);
     ctop_int(CTXTc 9,ttl_ins);
 
@@ -887,13 +888,13 @@ NodeStats
 
   pspacetot = 0;
   for (i=0; i<NUM_CATS_SPACE; i++) 
-    if (i != TABLE_SPACE && i != INCR_TABLE_SPACE) pspacetot += pspacesize[i];
+    if (i != TABLE_SPACE && i != INCR_TABLE_SPACE) pspacetot += mem_space_size(i);
 
-  total_alloc =     pspacetot  +  pspacesize[TABLE_SPACE] +    pspacesize[INCR_TABLE_SPACE] +
+  total_alloc =     pspacetot  +  mem_space_size(TABLE_SPACE) +    mem_space_size(INCR_TABLE_SPACE) +
     (pdl.size + glstack.size + tcpstack.size + complstack.size) * K + de_space_alloc + dl_space_alloc  + pnde_space_alloc;
 
-  total_used  =    pspacetot  +  pspacesize[TABLE_SPACE]-(tablespace_sm_alloc-tablespace_sm_used)
-    - (trieassert_alloc - trieassert_used) +    pspacesize[INCR_TABLE_SPACE] +
+  total_used  =    pspacetot  +  mem_space_size(TABLE_SPACE)-(tablespace_sm_alloc-tablespace_sm_used)
+    - (trieassert_alloc - trieassert_used) +    mem_space_size(INCR_TABLE_SPACE) +
     (glstack.size * K - gl_avail) + (tcpstack.size * K - tc_avail) +
     de_space_used + dl_space_used;
 
@@ -944,7 +945,7 @@ NodeStats
       break;
     }
     case ATOMMEM: {
-      ctop_int(CTXTc 4, pspacesize[ATOM_SPACE]);
+      ctop_int(CTXTc 4, mem_space_size(ATOM_SPACE));
       break;
     }
     }
@@ -1075,17 +1076,17 @@ void get_memory_statistics_1(CTXTdeclc double elapstime, int type) {
 
   pspacetot = 0;
   for (i=0; i<NUM_CATS_SPACE; i++) 
-    if (i != TABLE_SPACE && i != INCR_TABLE_SPACE) pspacetot += pspacesize[i];
+    if (i != TABLE_SPACE && i != INCR_TABLE_SPACE) pspacetot += mem_space_size(i);
 
   total_alloc =
-    pspacetot  +  pspacesize[TABLE_SPACE]  + pspacesize[INCR_TABLE_SPACE] +
+    pspacetot  +  mem_space_size(TABLE_SPACE)  + mem_space_size(INCR_TABLE_SPACE) +
     (pdl.size + glstack.size + tcpstack.size + complstack.size) * K +
     de_space_alloc + dl_space_alloc  + pnde_space_alloc;
 
   total_used  =
-    pspacetot  +  pspacesize[TABLE_SPACE]-(tablespace_sm_alloc-tablespace_sm_used)
+    pspacetot  +  mem_space_size(TABLE_SPACE)-(tablespace_sm_alloc-tablespace_sm_used)
     - (trieassert_alloc - trieassert_used) +
-    pspacesize[INCR_TABLE_SPACE] +
+    mem_space_size(INCR_TABLE_SPACE) +
     (glstack.size * K - gl_avail) + (tcpstack.size * K - tc_avail) +
     de_space_used + dl_space_used;
 
@@ -1144,7 +1145,7 @@ void get_memory_statistics_1(CTXTdeclc double elapstime, int type) {
       break;
     }
     case ATOMMEM: {
-      ctop_int(CTXTc 4, pspacesize[ATOM_SPACE]);
+      ctop_int(CTXTc 4, mem_space_size(ATOM_SPACE));
       break;
     }
     }

@@ -1,0 +1,35 @@
+/* Keep an index-chain choicepoint live while emptying its preceding SOB.
+   Distinct integer buckets force the 17 -> 389 bucket transition. */
+:- dynamic probe/1.
+:- index(probe/1,1,17).
+:- dynamic transition_probe/1.
+
+test :- transition_round, repeat_test(100,index_reclaim:round),
+    writeln(index_reclaim_ok).
+test_long :- repeat_test(10,index_reclaim:test),
+    writeln(index_reclaim_long_ok).
+
+/* A choicepoint at the next SOB survives retracting the sole clause in the
+   preceding indexed bucket. Deleting that SOB emits the improper-SOB diagnostic
+   and leaves a truncated live chain. The runner rejects that diagnostic. */
+transition_round :-
+    retractall(transition_probe(_)),
+    call_cleanup(transition_answers,retractall(transition_probe(_))).
+transition_answers :-
+    assert(transition_probe(1),1,1),
+    assert(transition_probe(2),1,0),
+    assert(transition_probe(3),1,1),
+    findall(K,(transition_probe(K),retractall(transition_probe(1))),Actual),
+    must(Actual==[1,2,3]).
+
+round :-
+    retractall(probe(_)),
+    call_cleanup(check_round,retractall(probe(_))).
+check_round :-
+    seed(1,40),
+    findall(K,(probe(K),retractall(probe(K))),Actual),
+    findall(K,between(1,40,K),Expected),
+    must(Actual==Expected), must(\+ probe(_)),
+    seed(1,40), findall(K,probe(K),Survivors), must(Survivors==Expected).
+seed(K,Max) :-
+    ( K>Max -> true ; assertz(probe(K)), Next is K+1, seed(Next,Max) ).

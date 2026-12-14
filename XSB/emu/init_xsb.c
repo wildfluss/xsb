@@ -130,7 +130,6 @@ extern void extend_enc_dec_as_nec(void *,void *);
 
 extern int max_interned_tries_glc;
 
-UInteger pspacesize[NUM_CATS_SPACE] = {0};	/* actual space dynamically allocated by loader.c */
 
 /* The SLG-WAM data regions
    ------------------------ */
@@ -1034,6 +1033,8 @@ void init_thread_structures(CTXTdecl)
   /* External solver cleanup */
   th->_native_cleanups = NULL;
   th->_native_cleanup_running = 0;
+  th->_assert_gc_count = 0;
+  th->_retract_gc_count = 0;
   
   asynint_code = 0;
   XSB_ASYNINT_STORE(asynint_val, 0);

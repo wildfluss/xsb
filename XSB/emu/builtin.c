@@ -2390,7 +2390,7 @@ int builtin_call(CTXTdeclc byte number)
     case 5: { /* current approximate memory usage */
       Integer pspacetot = 0;
       int i;
-      for (i=0; i<NUM_CATS_SPACE; i++) pspacetot += pspacesize[i];
+      for (i=0; i<NUM_CATS_SPACE; i++) pspacetot += mem_space_size(i);
       // ignoring de, dl, pnde space for now...
       ctop_int(CTXTc 2, pspacetot + (pdl.size + glstack.size + tcpstack.size + complstack.size) * K);
       break;

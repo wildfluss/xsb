@@ -67,6 +67,7 @@
 #include "debug_xsb.h"
 #include "trace_xsb.h"
 #include "cinterf.h"
+#include "lifetime_audit.h"
 
 #if defined(GENERAL_TAGGING)
 
@@ -105,6 +106,31 @@ void extend_enc_dec_as_nec(void *lptr, void *hptr) {
 }
 #endif
 
+/* MT_ANALYZE serializes related byte counts. Ordinary MT builds update
+   individual counters atomically, including while a report is reading them. */
+#if defined(MULTI_THREAD) && !defined(MT_ANALYZE)
+#ifdef _MSC_VER
+#include <intrin.h>
+#ifdef BITS64
+#define SPACE_ADD(p,n) _InterlockedExchangeAdd64((volatile __int64 *)(p), (__int64)(n))
+#define SPACE_READ(p) ((UInteger)_InterlockedCompareExchange64((volatile __int64 *)(p), 0, 0))
+#else
+#define SPACE_ADD(p,n) _InterlockedExchangeAdd((volatile long *)(p), (long)(n))
+#define SPACE_READ(p) ((UInteger)_InterlockedCompareExchange((volatile long *)(p), 0, 0))
+#endif
+#define COUNT_ALLOC_OP(p) _InterlockedIncrement((volatile long *)(p))
+#define TAKE_ALLOC_COUNT(p) _InterlockedExchange((volatile long *)(p), 0)
+#else
+#define SPACE_ADD(p,n) __atomic_fetch_add((p), (n), __ATOMIC_RELAXED)
+#define SPACE_READ(p) __atomic_load_n((p), __ATOMIC_RELAXED)
+#define COUNT_ALLOC_OP(p) __atomic_fetch_add((p), 1, __ATOMIC_RELAXED)
+#define TAKE_ALLOC_COUNT(p) __atomic_exchange_n((p), 0, __ATOMIC_RELAXED)
+#endif
+#else
+#define SPACE_ADD(p,n) (*(p) += (n))
+#define SPACE_READ(p) (*(p))
+#endif
+
 /* Statistics on number of mem_allocs (maintained for NON_OPT_COMPILE)
    -------------------------------------------------------------------- */
 
@@ -119,12 +145,29 @@ extern char *pspace_cat[];
 #ifdef NON_OPT_COMPILE
 struct memcount_t memcount_gl = {0,0,0};
 
+#if defined(MULTI_THREAD) && defined(MT_ANALYZE)
+static inline void count_alloc_op(int *count) {
+  SYS_MUTEX_LOCK_NOERROR(MUTEX_MEM);
+  ++*count;
+  SYS_MUTEX_UNLOCK_NOERROR(MUTEX_MEM);
+}
+#define COUNT_ALLOC_OP(p) count_alloc_op(p)
+#elif !defined(MULTI_THREAD)
+#define COUNT_ALLOC_OP(p) (++*(p))
+#endif
+
 void print_mem_allocs(char * String) {
   struct memcount_t counts;
 
   SYS_MUTEX_LOCK_NOERROR(MUTEX_MEM);
+#if defined(MULTI_THREAD) && !defined(MT_ANALYZE)
+  counts.num_mem_allocs = TAKE_ALLOC_COUNT(&memcount_gl.num_mem_allocs);
+  counts.num_mem_reallocs = TAKE_ALLOC_COUNT(&memcount_gl.num_mem_reallocs);
+  counts.num_mem_deallocs = TAKE_ALLOC_COUNT(&memcount_gl.num_mem_deallocs);
+#else
   counts = memcount_gl;
   memcount_gl.num_mem_allocs = memcount_gl.num_mem_reallocs = memcount_gl.num_mem_deallocs = 0;
+#endif
   SYS_MUTEX_UNLOCK_NOERROR(MUTEX_MEM);
 
   printf("\n(%s)System memory interactions since last use:\n",String);
@@ -142,9 +185,8 @@ void print_mem_allocs(char * String) {
 
 /* === alloc permanent memory ============================================== */
 
-/* Counters are shared even in optimized MT builds. Keep their lock separate
-   from allocation and error handling, which may themselves allocate memory. */
-extern UInteger pspacesize[NUM_CATS_SPACE];
+/* A statistics reader keeps its mutex in either MT configuration. */
+static UInteger pspacesize[NUM_CATS_SPACE];
 static UInteger pspace_tot_gl = 0;
 #ifdef MULTI_THREAD
 static pthread_mutex_t space_accounting_mut = PTHREAD_MUTEX_INITIALIZER;
@@ -158,25 +200,35 @@ static pthread_mutex_t space_accounting_mut = PTHREAD_MUTEX_INITIALIZER;
 UInteger mem_space_size(int category) {
   UInteger size;
   SPACE_ACCOUNTING_LOCK();
-  size = pspacesize[category];
+  size = SPACE_READ(&pspacesize[category]);
   SPACE_ACCOUNTING_UNLOCK();
   return size;
 }
 
 UInteger mem_space_total(void) {
+  /* Memory-limit checks read only the total on the allocator path. */
+#if defined(MULTI_THREAD) && !defined(MT_ANALYZE)
+  return SPACE_READ(&pspace_tot_gl);
+#else
   UInteger size;
   SPACE_ACCOUNTING_LOCK();
-  size = pspace_tot_gl;
+  size = SPACE_READ(&pspace_tot_gl);
   SPACE_ACCOUNTING_UNLOCK();
   return size;
+#endif
 }
 
 void mem_space_adjust(size_t oldsize, size_t newsize, int category) {
+  UInteger delta = (UInteger)newsize - (UInteger)oldsize;
+#ifdef MT_ANALYZE
   SPACE_ACCOUNTING_LOCK();
+#endif
   if (category >= 0)
-    pspacesize[category] = pspacesize[category] - oldsize + newsize;
-  pspace_tot_gl = pspace_tot_gl - oldsize + newsize;
+    SPACE_ADD(&pspacesize[category], delta);
+  SPACE_ADD(&pspace_tot_gl, delta);
+#ifdef MT_ANALYZE
   SPACE_ACCOUNTING_UNLOCK();
+#endif
 }
 
 #define encode_memory_error(category,limit_type) (category << 2 | limit_type)
@@ -259,20 +311,22 @@ DllExport void* call_conv mem_alloc(size_t size, int category)
     size = (size+7) & ~0x7 ;	      /* round to 8 */
 
 #ifdef NON_OPT_COMPILE
-    SYS_MUTEX_LOCK_NOERROR(MUTEX_MEM);
-    memcount_gl.num_mem_allocs++;
+    COUNT_ALLOC_OP(&memcount_gl.num_mem_allocs);
 #endif
 
     CHECK_MAX_MEMORY("mem_alloc");
-    ptr = (byte *) malloc(size);
+#if defined(XSB_LIFETIME_AUDIT) && defined(MULTI_THREAD)
+    if (category == THREAD_SPACE && size == ((sizeof(th_context)+7) & ~(size_t)7)
+        && lifetime_audit_fail(".xsb-fail-worker-alloc"))
+      ptr = NULL;
+    else
+#endif
+      ptr = (byte *) malloc(size);
 
 #if defined(GENERAL_TAGGING)
     extend_enc_dec_as_nec(ptr,ptr+size);
 #endif
 
-#ifdef NON_OPT_COMPILE
-    SYS_MUTEX_UNLOCK_NOERROR(MUTEX_MEM);
-#endif
 
     if (ptr == NULL && size > 0) {
       xsb_throw_memory_error(encode_memory_error(category,SYSTEM_MEMORY_LIMIT));
@@ -292,8 +346,7 @@ void *mem_alloc_nocheck(size_t size, int category)
 
     size = (size+7) & ~0x7 ;	      /* round to 8 */
 #ifdef NON_OPT_COMPILE
-    SYS_MUTEX_LOCK_NOERROR(MUTEX_MEM);
-    memcount_gl.num_mem_allocs++;
+    COUNT_ALLOC_OP(&memcount_gl.num_mem_allocs);
 #endif
 
     ptr = (byte *) malloc(size);
@@ -306,9 +359,6 @@ void *mem_alloc_nocheck(size_t size, int category)
 
 #if defined(GENERAL_TAGGING)
     extend_enc_dec_as_nec(ptr,ptr+size);
-#endif
-#ifdef NON_OPT_COMPILE
-    SYS_MUTEX_UNLOCK_NOERROR(MUTEX_MEM);
 #endif
     return ptr;
 }
@@ -323,8 +373,7 @@ void *mem_calloc(size_t size, size_t occs, int category)
     // #endif
 
 #ifdef NON_OPT_COMPILE
-    SYS_MUTEX_LOCK_NOERROR(MUTEX_MEM);
-    memcount_gl.num_mem_allocs++;
+    COUNT_ALLOC_OP(&memcount_gl.num_mem_allocs);
 #endif
 
     CHECK_MAX_MEMORY("mem_calloc");
@@ -332,9 +381,6 @@ void *mem_calloc(size_t size, size_t occs, int category)
     ptr = (byte *) calloc(size,occs);
 #if defined(GENERAL_TAGGING)
     //    extend_enc_dec_as_nec(ptr,ptr+length);
-#endif
-#ifdef NON_OPT_COMPILE
-    SYS_MUTEX_UNLOCK_NOERROR(MUTEX_MEM);
 #endif
 
     if (ptr == NULL && size > 0 && occs > 0) {
@@ -360,8 +406,7 @@ void *mem_calloc_nocheck(size_t size, size_t occs, int category)
 
 #ifdef NON_OPT_COMPILE
     //    printf("Callocing size %d occs %d category %d\n",size,occs,category);
-    SYS_MUTEX_LOCK_NOERROR(MUTEX_MEM);
-    memcount_gl.num_mem_allocs++;
+    COUNT_ALLOC_OP(&memcount_gl.num_mem_allocs);
 #endif
 
     ptr = (byte *) calloc(size,occs);
@@ -374,9 +419,6 @@ void *mem_calloc_nocheck(size_t size, size_t occs, int category)
 
 #if defined(GENERAL_TAGGING)
     extend_enc_dec_as_nec(ptr,ptr+length);
-#endif
-#ifdef NON_OPT_COMPILE
-    SYS_MUTEX_UNLOCK_NOERROR(MUTEX_MEM);
 #endif
     return ptr;
 }
@@ -391,8 +433,7 @@ DllExport void* call_conv mem_realloc(void *addr, size_t oldsize, size_t newsize
     oldsize = (oldsize+7) & ~0x7 ;	      /* round to 8 */
 
 #ifdef NON_OPT_COMPILE
-    SYS_MUTEX_LOCK_NOERROR(MUTEX_MEM);
-    memcount_gl.num_mem_reallocs++;
+    COUNT_ALLOC_OP(&memcount_gl.num_mem_reallocs);
 #endif
 
     CHECK_MAX_MEMORY_REALLOC("mem_realloc");
@@ -400,9 +441,6 @@ DllExport void* call_conv mem_realloc(void *addr, size_t oldsize, size_t newsize
     new_addr = (byte *) realloc(addr,newsize);
 #if defined(GENERAL_TAGGING)
     extend_enc_dec_as_nec(new_addr,new_addr+newsize);
-#endif
-#ifdef NON_OPT_COMPILE
-    SYS_MUTEX_UNLOCK_NOERROR(MUTEX_MEM);
 #endif
     if (new_addr == NULL && newsize > 0) {
       xsb_throw_memory_error(encode_memory_error(category,SYSTEM_MEMORY_LIMIT));
@@ -422,8 +460,7 @@ DllExport void* call_conv mem_realloc(void *addr, size_t oldsize, size_t newsize
      newsize = (newsize+7) & ~0x7 ;	      /* round to 8 */
      oldsize = (oldsize+7) & ~0x7 ;	      /* round to 8 */
  #ifdef NON_OPT_COMPILE
-     SYS_MUTEX_LOCK_NOERROR(MUTEX_MEM);
-     memcount_gl.num_mem_reallocs++;
+     COUNT_ALLOC_OP(&memcount_gl.num_mem_reallocs);
  #endif
 
      new_addr = (byte *) realloc(addr,newsize);
@@ -431,9 +468,6 @@ DllExport void* call_conv mem_realloc(void *addr, size_t oldsize, size_t newsize
        mem_space_adjust(oldsize, newsize, category);
  #if defined(GENERAL_TAGGING)
      extend_enc_dec_as_nec(new_addr,new_addr+newsize);
- #endif
- #ifdef NON_OPT_COMPILE
-     SYS_MUTEX_UNLOCK_NOERROR(MUTEX_MEM);
  #endif
      return new_addr;
 }
@@ -445,8 +479,7 @@ DllExport void call_conv mem_dealloc(void *addr, size_t size, int category)
   //  int i;
     size = (size+7) & ~0x7 ;	      /* round to 8 */
 #ifdef NON_OPT_COMPILE
-    SYS_MUTEX_LOCK_NOERROR(MUTEX_MEM);
-    memcount_gl.num_mem_deallocs++;
+    COUNT_ALLOC_OP(&memcount_gl.num_mem_deallocs);
     //    if (size > 0) for (i=0; i<size/4-1; i++) *((CPtr *)addr + i) = (CPtr)0xefefefef;
 #endif
     mem_space_adjust(size, 0, category);
@@ -460,9 +493,6 @@ DllExport void call_conv mem_dealloc(void *addr, size_t size, int category)
       if (size > 0) xsb_warn("attempt to double-free memory in mem_dealloc (category: %s; size %d) ",pspace_cat[category],size);
 #endif
     }
-#ifdef NON_OPT_COMPILE
-    SYS_MUTEX_UNLOCK_NOERROR(MUTEX_MEM);
-#endif
 }
 
 

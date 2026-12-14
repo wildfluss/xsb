@@ -728,13 +728,8 @@ typedef struct subgoal_frame {
 #endif
  /* The following field is added for incremental evaluation: */
   callnodeptr callnode;
-#ifdef BITS64
-  unsigned int callsto_number:32;
-  unsigned int ans_ctr:32;
-#else
-  Integer callsto_number;    
-  UInteger ans_ctr; 
-#endif
+  unsigned int callsto_number;
+  unsigned int ans_ctr;
 
 
 } variant_subgoal_frame;
@@ -767,7 +762,6 @@ typedef struct subgoal_frame {
 #define subg_grabbed(b)		( ((VariantSF)(b))->grabbed )
 #define subg_callsto_number(b)		( ((VariantSF)(b))->callsto_number )
 #define subg_ans_ctr(b)		( ((VariantSF)(b))->ans_ctr )
-#define SUBG_RESET_ANSWER_CTR(subgoal) (subg_ans_ctr(subgoal) = 0)
 #define subg_visitors(b)	( ((VariantSF)(b))->visitors )
 #define subg_negative_initial_call(b) 	( ((VariantSF)(b))->negative_initial_call )
 /* The subgoal visited field can be used for both marking during GC
@@ -801,11 +795,30 @@ typedef struct subgoal_frame {
 #define subg_is_ec_scheduled(SUBG_PTR)		(subg_is_complete(SUBG_PTR) & 2)
 #define schedule_ec(SUBG_PTR)                   subg_is_complete(SUBG_PTR) |= 2
 
-#define SUBG_INCREMENT_CALLSTO_SUBGOAL(subgoal)  (subgoal -> callsto_number)++
+#ifdef MULTI_THREAD
+#ifdef _MSC_VER
+#include <intrin.h>
+#define XSB_SUBG_COUNTER_INC(ptr) ((unsigned int)_InterlockedIncrement((volatile long *)(ptr)))
+#define XSB_SUBG_COUNTER_LOAD(ptr) ((unsigned int)_InterlockedCompareExchange((volatile long *)(ptr), 0, 0))
+#define XSB_SUBG_COUNTER_STORE(ptr, value) _InterlockedExchange((volatile long *)(ptr), (long)(value))
+#else
+#define XSB_SUBG_COUNTER_INC(ptr) __atomic_add_fetch((ptr), 1, __ATOMIC_RELAXED)
+#define XSB_SUBG_COUNTER_LOAD(ptr) __atomic_load_n((ptr), __ATOMIC_RELAXED)
+#define XSB_SUBG_COUNTER_STORE(ptr, value) __atomic_store_n((ptr), (value), __ATOMIC_RELAXED)
+#endif
+#else
+#define XSB_SUBG_COUNTER_INC(ptr) (++*(ptr))
+#define XSB_SUBG_COUNTER_LOAD(ptr) (*(ptr))
+#define XSB_SUBG_COUNTER_STORE(ptr, value) (*(ptr) = (value))
+#endif
+#define SUBG_INCREMENT_CALLSTO_SUBGOAL(subgoal) XSB_SUBG_COUNTER_INC(&(subgoal)->callsto_number)
+#define SUBG_LOAD_CALLSTO_NUMBER(subgoal) XSB_SUBG_COUNTER_LOAD(&(subgoal)->callsto_number)
+#define SUBG_LOAD_ANSWER_CTR(subgoal) XSB_SUBG_COUNTER_LOAD(&(subgoal)->ans_ctr)
+#define SUBG_RESET_ANSWER_CTR(subgoal) XSB_SUBG_COUNTER_STORE(&(subgoal)->ans_ctr, 0)
 #define INIT_SUBGOAL_CALLSTO_NUMBER(subgoal) subg_callsto_number(subgoal)  = 1
 
 #define SUBG_INCREMENT_ANSWER_CTR(subgoal,template_size) {		\
-    unsigned int answer_num = ++subg_ans_ctr(subgoal);			\
+    unsigned int answer_num = XSB_SUBG_COUNTER_INC(&(subgoal)->ans_ctr); \
     /*    printf("number of answers is %d new %d max_answers for pred %d flags %d\n", \
 	   subg_ans_ctr(subgoal),answer_num,TIF_MaxAnswers(subg_tif_ptr(subgoal)), \
 	   (unsigned) flags[MAX_ANSWERS_FOR_SUBGOAL]);		*/	\
@@ -989,6 +1002,9 @@ is a pointer to the delay list if the answer is conditional.  */
    --------------------------- */
 #define SUBGOAL_FRAMES_PER_BLOCK    128
 
+#ifdef WINDOWS_IMP
+__declspec(dllimport)
+#endif
 extern struct Structure_Manager smVarSF;
 extern struct Structure_Manager smProdSF;
 extern struct Structure_Manager smConsSF;
@@ -998,6 +1014,14 @@ extern struct Structure_Manager smConsSF;
    ---------------------------- */
 
 /* NewProducerSF() is now a function, in tables.c */
+#ifdef MULTI_THREAD
+#define SM_DeallocatePrivateVarSF(SF) \
+  SM_DeallocateStruct(*private_smVarSF,SF)
+#else
+#define SM_DeallocatePrivateVarSF(SF) \
+  SM_DeallocateStruct(smVarSF,SF)
+#endif
+
 #define FreeProducerSF(SF) {					\
     release_any_pndes(CTXTc subg_nde_list(SF));			\
     subg_dll_remove_sf(SF,TIF_Subgoals(subg_tif_ptr(SF)),	\
@@ -1006,7 +1030,7 @@ extern struct Structure_Manager smConsSF;
       if (IsSharedSF(SF)) {					\
 	SM_DeallocateSharedStruct(smVarSF,SF);			\
       } else {							\
-	SM_DeallocateStruct(smVarSF,SF);			\
+	SM_DeallocatePrivateVarSF(SF);			\
       }								\
     }								\
     else							\

@@ -1,0 +1,16 @@
+:- dynamic shared_plain/0 as shared.
+:- table tabled_variant/0 as variant.
+:- table tabled_subsumptive/0 as subsumptive.
+ordinary_plain.
+tabled_variant.
+tabled_subsumptive.
+test :- wave,writeln(table_property_flags_ok).
+test_long :- repeat_test(8,table_property_flags:wave),writeln(table_property_flags_long_ok).
+wave :- run_workers(8,table_property_flags:worker).
+worker(_) :-
+    flag_check(unloaded,0),flag_check(shared_plain,0),flag_check(ordinary_plain,0),
+    flag_check(tabled_variant,8),flag_check(tabled_subsumptive,4).
+flag_check(Name,Expected) :-
+    term_new_mod(table_property_flags,Name,Goal),term_psc(Goal,Psc),psc_tabled(Psc,Flags),
+    must(Flags=:=Expected),
+    (Expected=:=0 -> must(\+ is_tabled(Goal)) ; must(is_tabled(Goal))).

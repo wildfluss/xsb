@@ -240,7 +240,7 @@
   XSB_Deref(*trieinstr_unif_stkptr);			       		\
   psc = (Psc) cs_val(opatom);					\
   arity = (int) get_arity(psc);					\
-  will_overflow_trieinstr_unif_stk(trieinstr_unif_stkptr + arity);		\
+  will_overflow_trieinstr_unif_stk(arity);		\
   if (isref(*trieinstr_unif_stkptr)) {					\
     bind_ref((CPtr) *trieinstr_unif_stkptr, makecs(hreg));		\
     trieinstr_unif_stkptr--;						\
@@ -287,7 +287,7 @@
   if (isref(*trieinstr_unif_stkptr)) {						\
     bind_ref((CPtr) *trieinstr_unif_stkptr, (Cell) makelist(hreg));		\
     *trieinstr_unif_stkptr = (Cell)(hreg+1);         /* head of list */		\
-    will_overflow_trieinstr_unif_stk(trieinstr_unif_stkptr + 1);				\
+    will_overflow_trieinstr_unif_stk(1);				\
     *(++trieinstr_unif_stkptr) = (Cell) hreg;        /* tail of list */		\
     new_heap_free(hreg);						\
     new_heap_free(hreg);						\
@@ -298,7 +298,7 @@
     add_interrupt(CTXTc cell(((CPtr)dec_addr(*trieinstr_unif_stkptr) + 1)), makelist(hreg+INT_REC_SIZE));	\
     bind_copy((CPtr)dec_addr(*trieinstr_unif_stkptr), makelist(hreg));       \
     *trieinstr_unif_stkptr = (Cell)(hreg+1);         /* tail of list */		\
-    will_overflow_trieinstr_unif_stk(trieinstr_unif_stkptr + 1);				\
+    will_overflow_trieinstr_unif_stk(1);				\
     *(++trieinstr_unif_stkptr) = (Cell) hreg;        /* head of list */		\
     new_heap_free(hreg);						\
     new_heap_free(hreg);						\
@@ -307,7 +307,7 @@
   else {								\
     CPtr temp = (CPtr)*trieinstr_unif_stkptr;					\
     if (islist(temp)) {							\
-      will_overflow_trieinstr_unif_stk(trieinstr_unif_stkptr + 1);			\
+      will_overflow_trieinstr_unif_stk(1);			\
       *trieinstr_unif_stkptr++ = (Cell)(clref_val(temp)+1);			\
       *trieinstr_unif_stkptr = (Cell)(clref_val(temp));				\
     } else {								\

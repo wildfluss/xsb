@@ -83,9 +83,11 @@ psc_set_shared(PSC, Bool) :-
 		psc_set_env(PSC, 1, T_SHARED_DET)
 	).
 psc_shared(PSC, Bool) :- psc_get_env(PSC, Bool, T_SHARED).
-psc_set_private(PSC, IBool) :- RBool is \(IBool), psc_set_shared(PSC, RBool).
+psc_set_private(PSC, IBool) :- RBool is 1-IBool, psc_set_shared(PSC, RBool).
 psc_set_tabled(PSC, Bool) :-
-	psc_get_set_env_byte(PSC,255,0,Res),
+	psc_get_set_env_byte(PSC,255,0,Env),
+	/* Sharing and spy flags are independent of the tabling state. */
+	Res is Env /\ (T_TABLED \/ T_ENV),
 	((Bool =:= 0 ; Res =:= T_UNLOADED ; Res =:= 0) 
 	 ->	psc_set_env(PSC, Bool, T_TABLED)
 	 ; (Res =:= T_TABLED ; Res =:= T_TABLED+T_UNLOADED)
@@ -95,8 +97,8 @@ psc_set_tabled(PSC, Bool) :-
 
 % TLS: changed to return values (including variant or subsumptive).
 psc_tabled(PSC, Res) :-
-	psc_get_set_env_byte(PSC,255,0,Res). % check if either bit ot T_TABLED is on
-%	(Res /\ T_TABLED =\= 0 -> Tabled = 1 ; Tabled = 0).
+    psc_get_set_env_byte(PSC,255,0,Env),
+    Res is Env /\ T_TABLED.
 
 psc_set_env(PSC,Bool,Mask) :-
 	Or is Bool*Mask, And is \(Mask),
@@ -645,6 +647,9 @@ del_attr(Var,Mod) :-
  
 :- mode_on_success(verify_attribute_handler(+,?,?,?)).
 :- dynamic verify_attribute_handler(_,_,_,_).
+/* Modules are loaded once per process. Their attribute handlers must also
+ * be visible to workers that did not execute the module's load directives. */
+:- thread_shared verify_attribute_handler/4.
 %% WarningFlag=warning_on means: issue warning when replacing the
 %% verify_attribute_handler.
 
@@ -669,6 +674,7 @@ install_verify_attribute_handler(Mod,Attr,Value,Handler) :-
 
 :- mode_on_success(attribute_portray_hook(+,+,?)).
 :- dynamic attribute_portray_hook(_,_,_).
+:- thread_shared attribute_portray_hook/3.
 
 :- mode install_attribute_portray_hook(+,?,?).
 install_attribute_portray_hook(Mod,Attr,Handler) :-
@@ -683,6 +689,7 @@ install_attribute_portray_hook(Mod,Attr,Handler) :-
 
 :- mode_on_success(constraint_portray_hook(+,?,+,?)).
 :- dynamic constraint_portray_hook(_,_,_,_).
+:- thread_shared constraint_portray_hook/4.
 
 :- mode install_constraint_portray_hook(+,?,+,?).
 install_constraint_portray_hook(Mod,Vars,Names,Handler) :-

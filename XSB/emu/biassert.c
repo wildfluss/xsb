@@ -1442,8 +1442,15 @@ xsbBool assert_buff_to_clref(CTXTdecl /*Head,Arity,Prref,AZ,Indexes,HashTabSize,
 int gc_dynamic(CTXTdecl);
 
 #ifdef RETRACT_EXPERIMENT
-UInteger retract_num = 0;
-UInteger assert_num = 0;
+#ifdef MULTI_THREAD
+#define retract_num (th->_retract_gc_count)
+#define assert_num (th->_assert_gc_count)
+#define direct_clause_reclaim(psc) (!get_shared(psc))
+#else
+static UInteger retract_num = 0;
+static UInteger assert_num = 0;
+#define direct_clause_reclaim(psc) (flags[NUM_THREADS] == 1 || !get_shared(psc))
+#endif
 
 #define retract_time_to_dyngc	 !(retract_num & 0x7ff)
 #define assert_time_to_dyngc	 !(assert_num & 0x7ff)
@@ -1836,8 +1843,11 @@ static void db_addbuff_i(byte Arity, ClRef Clause, PrRef Pred, int AZ,
 	|| ClRefSOBArg(SOBbuff,1) != (byte)(Ind>>16)  /* for byte-back */
 	|| ClRefSOBArg(SOBbuff,2) != (byte)(Ind>>8)
 	|| ClRefSOBArg(SOBbuff,3) != (byte)Ind) {
-      if (PredOpCode(Pred) != fail && ClRefType(SOBbuff) != SOB_RECORD) 
-      	ThisTabSize = 1;
+      if (PredOpCode(Pred) != fail && ClRefType(SOBbuff) != SOB_RECORD) {
+	/* The new SOB has one bucket even if Head hashed in the larger table. */
+	ThisTabSize = 1;
+	Hashval = 0;
+      }
       SOBbuff = new_SOBblock(ThisTabSize,Ind,get_str_psc(Head));
       /* add new SOB block */
       db_addbuff(Arity,SOBbuff,Pred,AZ,TRUE,Inum);
@@ -3049,6 +3059,15 @@ int determine_if_safe_to_delete(ClRef Clause) {
   for( i = NI; i >= 1; i-- ) {
   
     IP = ClRefIndPtr(Clause, i);
+    /* Removing the sole clause in the last occupied bucket also reclaims
+       its SOB. A choicepoint at the next SOB still needs the chain link.
+       Defer the clause itself rather than truncating a live indexing record. */
+    if (cell_opcode(IP) == dynnoop) {
+      SOBRef sob = (SOBRef)IndRefNext(IP);
+      if (ClRefNumNonemptyBuckets(sob) == 1 &&
+          !determine_if_sob_safe_to_delete((ClRef)sob))
+        return FALSE;
+    }
     if (cell_opcode(IP) == trymeelse || cell_opcode(IP) == dyntrymeelse) {
       if (clref_is_marked((ClRef) (IndRefNext(IP) - (4 * i)))) {
 	return FALSE;
@@ -3107,7 +3126,7 @@ static void retract_clause(CTXTdeclc ClRef Clause, Psc psc ) {
 
   mark_for_deletion(CTXTc Clause);
 #ifdef MULTI_THREAD
-  if (flags[NUM_THREADS] == 1 || !get_shared(psc))
+  if (direct_clause_reclaim(psc))
 #endif
 
     if (pflags[CLAUSE_GARBAGE_COLLECT] == 1 && !dyntabled_incomplete(CTXTc psc)
@@ -3140,7 +3159,7 @@ static void retract_clause(CTXTdeclc ClRef Clause, Psc psc ) {
   
   mark_for_deletion(CTXTc Clause);
 
-  if ((flags[NUM_THREADS] == 1 || !get_shared(psc)) 
+  if (direct_clause_reclaim(psc)
       && pflags[CLAUSE_GARBAGE_COLLECT] == 1  && !dyntabled_incomplete(CTXTc psc)) {
 
     if (!mark_cpstack_retract(CTXTc Clause) && 
@@ -3811,7 +3830,7 @@ int gen_retract_all(CTXTdecl/* R1: +PredEP , R2: +PSC */)
     return TRUE;
   }
 
-  if ((flags[NUM_THREADS] == 1 || !get_shared(psc))
+  if (direct_clause_reclaim(psc)
       && pflags[CLAUSE_GARBAGE_COLLECT] == 1  && !dyntabled_incomplete(CTXTc psc)) {
 
     gc_dynamic(CTXT);    // part of gc strategy -- dont know how good
@@ -3935,7 +3954,7 @@ static void retractall_clause(CTXTdeclc ClRef Clause, Psc psc, int flag ) {
   
   mark_for_deletion(CTXTc Clause);
   //  printf("retractall clause psc %p %s/%d\n",psc,get_name(psc),get_arity(psc));
-    if ((flags[NUM_THREADS] == 1 || !get_shared(psc))
+    if (direct_clause_reclaim(psc)
 	&& pflags[CLAUSE_GARBAGE_COLLECT] == 1  
 	&& !dyntabled_incomplete(CTXTc psc) && !flag) {
 

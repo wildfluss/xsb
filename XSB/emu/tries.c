@@ -300,8 +300,10 @@ void init_trie_aux_areas(CTXTdecl)
   var_addr_accum_arraysz = 0;
   var_addr_accum = NULL;
 
-  trieinstr_unif_stk = NULL;
-  trieinstr_unif_stk_size = 0;
+  /* Reserve a leading cell for the empty-stack marker. */
+  trieinstr_unif_stk_size = DEFAULT_ARRAYSIZ;
+  trieinstr_unif_stk = (Cell *)mem_alloc(
+      (size_t)(trieinstr_unif_stk_size + 1)*sizeof(Cell),TABLE_SPACE) + 1;
   trieinstr_unif_stkptr = trieinstr_unif_stk -1;
 
   current_num_trievars = DEFAULT_NUM_TRIEVARS;
@@ -320,13 +322,20 @@ void free_trie_aux_areas(CTXTdecl)
   mem_dealloc(var_addr,var_addr_arraysz*sizeof(*var_addr),TABLE_SPACE); var_addr = NULL;
   mem_dealloc(var_addr_accum,var_addr_accum_arraysz*sizeof(*var_addr_accum),TABLE_SPACE); var_addr_accum = NULL;
   mem_dealloc(Addr_Stack,addr_stack_size*sizeof(*Addr_Stack),TABLE_SPACE); Addr_Stack = NULL;
-  mem_dealloc(trieinstr_unif_stk,trieinstr_unif_stk_size*sizeof(*trieinstr_unif_stk),TABLE_SPACE); trieinstr_unif_stk = NULL;
+  if (trieinstr_unif_stk)
+    mem_dealloc(trieinstr_unif_stk - 1,(size_t)(trieinstr_unif_stk_size + 1)*sizeof(Cell),TABLE_SPACE);
+  trieinstr_unif_stk = trieinstr_unif_stkptr = NULL;
+  trieinstr_unif_stk_size = 0;
 #if defined(BOUNDED_RATIONALITY)
   mem_dealloc(depth_stack,depth_stacksize*sizeof(*depth_stack),TABLE_SPACE);
 #endif
   mem_dealloc(VarEnumerator,current_num_trievars*sizeof(*VarEnumerator),TABLE_SPACE);
   mem_dealloc(VarEnumerator_trail,current_num_trievars*sizeof(*VarEnumerator_trail),TABLE_SPACE);
   mem_dealloc(trieinstr_vars,current_num_trievars*sizeof(*trieinstr_vars),TABLE_SPACE);
+  VarEnumerator = NULL;
+  VarEnumerator_trail = VarEnumerator_trail_top = NULL;
+  trieinstr_vars = NULL;
+  current_num_trievars = 0;
 }
 
 /*-------------------------------------------------------------------------*/
@@ -1224,7 +1233,7 @@ static inline int handle_incrementally_rederived_answer(CTXTdeclc VariantSF subg
 	MakeTSTNLeafNode(Paren);
 	TN_UpgradeInstrTypeToSUCCESS(Paren,tag);
 #if !defined(MULTI_THREAD) || defined(NON_OPT_COMPILE)
-	ans_inserts++;
+	XSB_STAT_INC(ans_inserts);
 #endif
 	New_ALN(subgoal_ptr,answer_node,Paren,NULL);
 	SF_AppendNewAnswer(subgoal_ptr,answer_node);
@@ -1335,7 +1344,7 @@ BTNptr variant_answer_search(CTXTdeclc int ans_sf_size, int attv_num, CPtr ans_s
 	      get_arity(TIF_PSC(subg_tif_ptr(subgoal_ptr))));
 
 #if !defined(MULTI_THREAD) || defined(NON_OPT_COMPILE)
-  ans_chk_ins++; /* Counter (answers checked & inserted) */
+  XSB_STAT_INC(ans_chk_ins); /* Counter (answers checked & inserted) */
 #endif
 
   VarEnumerator_trail_top = ((CPtr *)(& VarEnumerator_trail[0])) - 1;
@@ -1570,7 +1579,7 @@ BTNptr variant_answer_search(CTXTdeclc int ans_sf_size, int attv_num, CPtr ans_s
     MakeLeafNode(Paren);
     TN_UpgradeInstrTypeToSUCCESS_wi(Paren,tag);
 #if !defined(MULTI_THREAD) || defined(NON_OPT_COMPILE)
-    ans_inserts++;
+    XSB_STAT_INC(ans_inserts);
 #endif
     New_ALN(subgoal_ptr,answer_node,Paren,NULL);
     SF_AppendNewAnswer(subgoal_ptr,answer_node);

@@ -1,0 +1,10 @@
+/* An unindexed clause followed by an indexed clause needs a one-bucket SOB.
+   The indexed head hashes to a nonzero bucket in the default-sized table. */
+:- import assert/3 from assert.
+
+test :-
+    assert(probe(1),1,0),
+    assert(probe(123),1,1),
+    findall(K,probe(K),Actual),
+    ( Actual == [1,123] -> writeln(index_transition_ok)
+    ; throw(unexpected_index_transition(Actual)) ).

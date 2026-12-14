@@ -96,7 +96,7 @@ void dsInit(DynamicStack *ds, size_t stack_size, size_t frame_size,
 
 void dsExpand(DynamicStack *ds, size_t num_frames) {
 
-  size_t new_size, total_bytes;
+  size_t new_size, total_bytes, top_offset;
   char *new_base;
 
   if ( num_frames < 1 )
@@ -113,11 +113,12 @@ void dsExpand(DynamicStack *ds, size_t num_frames) {
   dbg_dsPrint(LOG_TRIE_STACK, *ds, "Before expansion");
 
   total_bytes = new_size * DynStk_FrameSize(*ds);
+  top_offset = DynStk_Base(*ds) ?
+    (char *)DynStk_Top(*ds) - (char *)DynStk_Base(*ds) : 0;
   new_base = mem_realloc(DynStk_Base(*ds),DynStk_CurSize(*ds)*DynStk_FrameSize(*ds),total_bytes,TABLE_SPACE);
   if ( IsNULL(new_base) && total_bytes > 0)
     xsb_resource_error_nopred("memory","Ran out of memory during expansion of %s", DynStk_Name(*ds));
-  DynStk_Top(*ds) =
-    new_base + ((char *)DynStk_Top(*ds) - (char *)DynStk_Base(*ds));
+  DynStk_Top(*ds) = new_base + top_offset;
   DynStk_Base(*ds) = new_base;
   DynStk_Ceiling(*ds) = new_base + total_bytes;
   DynStk_CurSize(*ds) = new_size;
@@ -134,12 +135,20 @@ void dsExpand(DynamicStack *ds, size_t num_frames) {
 
 void dsShrink(DynamicStack *ds) {
 
-  size_t total_bytes;
+  size_t total_bytes, top_offset;
   char *new_base;
 
   if ( DynStk_CurSize(*ds) <= DynStk_InitSize(*ds) )
     return;
   total_bytes = DynStk_InitSize(*ds) * DynStk_FrameSize(*ds);
+  if (total_bytes == 0) {
+    mem_dealloc(DynStk_Base(*ds),
+                DynStk_CurSize(*ds) * DynStk_FrameSize(*ds),TABLE_SPACE);
+    DynStk_Base(*ds) = DynStk_Top(*ds) = DynStk_Ceiling(*ds) = NULL;
+    DynStk_CurSize(*ds) = DynStk_InitSize(*ds);
+    return;
+  }
+  top_offset = (char *)DynStk_Top(*ds) - (char *)DynStk_Base(*ds);
   new_base = mem_realloc(DynStk_Base(*ds),DynStk_CurSize(*ds)*DynStk_FrameSize(*ds),total_bytes,TABLE_SPACE);
 
   xsb_dbgmsg((LOG_TRIE_STACK, "Shrinking %s: %d -> %d", DynStk_Name(*ds),
@@ -147,8 +156,7 @@ void dsShrink(DynamicStack *ds) {
 
   if ( IsNULL(new_base) && total_bytes > 0 )
     xsb_resource_error_nopred("memory","Ran out of memory during expansion of %s", DynStk_Name(*ds));
-  DynStk_Top(*ds) =
-    new_base + ((char *)DynStk_Top(*ds) - (char *)DynStk_Base(*ds));
+  DynStk_Top(*ds) = new_base + top_offset;
   DynStk_Base(*ds) = new_base;
   DynStk_Ceiling(*ds) = new_base + total_bytes;
   DynStk_CurSize(*ds) = DynStk_InitSize(*ds);

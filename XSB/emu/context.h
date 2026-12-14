@@ -598,6 +598,9 @@ int _native_cleanup_running;
   VarString _string_input, _string_subst, _string_output;
   Psc _read_prevpsc;
 
+  UInteger _assert_gc_count;
+  UInteger _retract_gc_count;
+
 } ;
 
 

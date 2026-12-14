@@ -271,15 +271,15 @@ int should_gc_strings(CTXTdecl) {
     return TRUE;
   }
   /* if string_space has doubled, but assert space hasn't, since last string gc */
-  if ((pspacesize[STRING_SPACE] > 2*last_string_space_size) &&
-      (pspacesize[ASSERT_SPACE] < 2*last_assert_space_size)) {
+  if ((mem_space_size(STRING_SPACE) > 2*last_string_space_size) &&
+      (mem_space_size(ASSERT_SPACE) < 2*last_assert_space_size)) {
     till_forced_string_gc = AUTO_STRING_GC_NTH;
     //    printf("should_gc_strings: strings grew\n");
     return TRUE;
   }
   /* if assert space has shrunk alot */
-  if (pspacesize[ASSERT_SPACE] < last_assert_space_size/4 ||
-      (last_assert_space_size - pspacesize[ASSERT_SPACE]) > 1000000) {
+  if (mem_space_size(ASSERT_SPACE) < last_assert_space_size/4 ||
+      (last_assert_space_size - mem_space_size(ASSERT_SPACE)) > 1000000) {
     till_forced_string_gc = AUTO_STRING_GC_NTH;
     //    printf("should_gc_strings: assert shrunk\n");
     return TRUE;
@@ -911,15 +911,15 @@ int gc_heap(CTXTdeclc int arity, int ifStringGC)
       begin_stringtime = cpu_time();
       mark_nonheap_strings(CTXT);
       free_unused_strings();
-      //      printf("String GC reclaimed: %d bytes\n",beg_string_space_size - pspacesize[STRING_SPACE]);
+      //      printf("String GC reclaimed: %d bytes\n",beg_string_space_size - mem_space_size(STRING_SPACE));
       reclaim_internstr_recs(); // must be after mark_nonheap_strings!!
       gc_strings = FALSE;
       end_stringtime = cpu_time();
       total_time_gc += end_stringtime - begin_stringtime;
     }
     /* update these even if no GC, to avoid too many calls just to gc strings */
-    last_string_space_size = pspacesize[STRING_SPACE];
-    last_assert_space_size = pspacesize[ASSERT_SPACE];
+    last_string_space_size = mem_space_size(STRING_SPACE);
+    last_assert_space_size = mem_space_size(ASSERT_SPACE);
     force_string_gc = FALSE;
 #ifdef MULTI_THREAD
   }

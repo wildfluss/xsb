@@ -133,7 +133,6 @@ extern DllExport System_Stack pdl,
 
 /* Program and Symbol Tables Space (in Bytes)
    ------------------------------------------ */
-extern UInteger pspacesize[NUM_CATS_SPACE];
 extern UInteger mem_space_size(int category);
 extern UInteger mem_space_total(void);
 /* category -1 accounts for stacks outside the permanent-space categories. */

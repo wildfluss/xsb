@@ -1,0 +1,17 @@
+:- table variant_hash/1.
+:- table subsumptive_hash/1 as subsumptive.
+variant_hash(_).
+subsumptive_hash(_).
+test :- wave,writeln(trie_hash_retirement_ok).
+test_long :- repeat_test(8,trie_hash_retirement:wave),writeln(trie_hash_retirement_long_ok).
+wave :- run_workers(8,trie_hash_retirement:worker).
+worker(_) :- repeat_test(10,trie_hash_retirement:round).
+round :-
+    fill(20),clear_hash_tables,
+    fill(300),clear_hash_tables.
+clear_hash_tables :-
+    abolish_table_pred(trie_hash_retirement:variant_hash/1),
+    abolish_table_pred(trie_hash_retirement:subsumptive_hash/1).
+fill(0) :- !.
+fill(N) :- must(variant_hash(N)),must(subsumptive_hash(N)),
+    Next is N-1,fill(Next).

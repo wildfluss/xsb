@@ -1,0 +1,23 @@
+:- thread_private pending/1.
+:- dynamic pending/1.
+:- thread_private indexed_pending/2.
+:- dynamic indexed_pending/2.
+:- index(indexed_pending/2,1).
+
+test :- run_workers(8,private_delcf_threads:worker),
+    writeln(private_delcf_threads_ok), flush_output.
+test_long :- repeat_test(5,private_delcf_threads:wave),
+    writeln(private_delcf_threads_long_ok), flush_output.
+wave :- run_workers(16,private_delcf_threads:worker).
+worker(N) :- set_xsb_flag(clause_garbage_collection,off),
+    asserta(pending(N)), retractall(pending(_)), must(\+ pending(_)),
+    /* A retractall generation can contain individually retracted clauses;
+       later clauses belong to a new live chain of the same private prref. */
+    assert(pending(first(N))), assert(pending(second(N))),
+    retract(pending(first(N))), retractall(pending(_)),
+    assert(pending(last(N))), retract(pending(last(N))),
+    assert(indexed_pending(N,first)), assert(indexed_pending(N,second)),
+    assert(indexed_pending(other(N),third)),
+    retract(indexed_pending(N,first)), retractall(indexed_pending(_,_)),
+    assert(indexed_pending(N,last)), retract(indexed_pending(N,last)),
+    must(\+ pending(_)), must(\+ indexed_pending(_,_)).

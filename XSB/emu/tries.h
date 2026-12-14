@@ -468,9 +468,31 @@ extern CPtr *trieinstr_vars;
 #endif
 
 /* used for statistics */
-#define XSB_STAT_INC(v) (++(v))
 extern counter var_subg_chk_ins_gl, var_subg_inserts_gl, ans_chk_ins, ans_inserts;
 extern counter dyn_incr_chk_ins_gl,dyn_incr_inserts_gl;
+
+#ifdef MULTI_THREAD
+#ifdef _MSC_VER
+#include <intrin.h>
+#ifdef BITS64
+#define XSB_STAT_INC(v) _InterlockedIncrement64((volatile __int64 *)&(v))
+#define XSB_STAT_GET(v) _InterlockedCompareExchange64((volatile __int64 *)&(v), 0, 0)
+#define XSB_STAT_SET(v,n) _InterlockedExchange64((volatile __int64 *)&(v), (n))
+#else
+#define XSB_STAT_INC(v) _InterlockedIncrement((volatile long *)&(v))
+#define XSB_STAT_GET(v) _InterlockedCompareExchange((volatile long *)&(v), 0, 0)
+#define XSB_STAT_SET(v,n) _InterlockedExchange((volatile long *)&(v), (n))
+#endif
+#else
+#define XSB_STAT_INC(v) __atomic_add_fetch(&(v), 1, __ATOMIC_RELAXED)
+#define XSB_STAT_GET(v) __atomic_load_n(&(v), __ATOMIC_RELAXED)
+#define XSB_STAT_SET(v,n) __atomic_store_n(&(v), (n), __ATOMIC_RELAXED)
+#endif
+#else
+#define XSB_STAT_INC(v) (++(v))
+#define XSB_STAT_GET(v) (v)
+#define XSB_STAT_SET(v,n) ((v) = (n))
+#endif
 
 #define undo_answer_bindings					\
   while (VarEnumerator_trail_top >= VarEnumerator_trail) {		\
@@ -507,16 +529,25 @@ extern int vcs_tnot_call;
       xsb_exit("No More memory for reallocating Array");\
 }
 
-#define will_overflow_trieinstr_unif_stk(x) {\
-   if (x >= trieinstr_unif_stk+trieinstr_unif_stk_size) {\
-     Integer idx = trieinstr_unif_stkptr - trieinstr_unif_stk;	\
-     trie_expand_array(Cell,trieinstr_unif_stk,trieinstr_unif_stk_size,x-trieinstr_unif_stk,"trieinstr_unif_stk");\
+/* Reserve by an integer cell count: forming top + extra before checking
+   capacity would itself be undefined when it is beyond one-past the array.
+   The allocation includes an extra leading cell for the empty-stack marker. */
+#define will_overflow_trieinstr_unif_stk(extra) {\
+   Integer idx = trieinstr_unif_stkptr - trieinstr_unif_stk;\
+   Integer needed = idx + (extra) + 1;\
+   if (needed > trieinstr_unif_stk_size) {\
+     Integer size = 2 * trieinstr_unif_stk_size;\
+     if (size < needed) size = needed;\
+     trieinstr_unif_stk = (Cell *)mem_realloc(trieinstr_unif_stk - 1,\
+         (size_t)(trieinstr_unif_stk_size + 1)*sizeof(Cell),\
+         (size_t)(size + 1)*sizeof(Cell),TABLE_SPACE) + 1;\
+     trieinstr_unif_stk_size = size;\
      trieinstr_unif_stkptr = trieinstr_unif_stk + idx;\
    }\
 }
 
 #define push_trieinstr_unif_stk(X) {\
-   will_overflow_trieinstr_unif_stk(trieinstr_unif_stkptr+1);\
+   will_overflow_trieinstr_unif_stk(1);\
    (*(++trieinstr_unif_stkptr)) = X;\
 }
 

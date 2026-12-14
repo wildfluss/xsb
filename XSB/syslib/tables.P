@@ -1201,7 +1201,9 @@ add_table(Spec,Error_flag) :-
 	    ((psc_tabled(Psc, Tabled),Tabled \== 0) ->
 		true
 	      ; permission_error(table,static_code,Spec,(table)/1) )
-	    ;	   (Type =:= T_DYNA, dynamic_pred_has_clauses(Spec,IfCls), IfCls =:= 1
+	    ; Error_flag == allow_redundances, psc_tabled(Psc,Already), Already =\= 0
+    -> true
+    ;	   (Type =:= T_DYNA, dynamic_pred_has_clauses(Call,IfCls), IfCls =:= 1
 		    ->	   permission_error(table,'dynamic predicate with clauses',Spec,(table)/1)
 		    ; psc_set_tabled(Psc,1) %% set it as tabled
 		    ->	 true

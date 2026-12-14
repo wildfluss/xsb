@@ -18,6 +18,25 @@ diag(Mode,Step,Id,Goal) :-
        ;  throw(Ball) )
     ).
 
+/* Every worker announces arrival before the coordinator opens the gate. */
+run_workers(Count,Goal) :-
+    message_queue_create(Gate),
+    call_cleanup(run_with_gate(Count,Goal,Gate),safe_destroy_queue(Gate)).
+run_with_gate(Count,Goal,Gate) :-
+    message_queue_create(Ready),
+    call_cleanup(run_parallel(Count,Goal,Gate,Ready),safe_destroy_queue(Ready)).
+/* Each creation owns a cleanup scope before any readiness receive. Nested
+   scopes also reap every earlier worker after partial creation or failure. */
+run_parallel(Count,Goal,Gate,Ready) :-
+    start(Count,Count,Goal,Gate,Ready,[],_).
+start(0,Count,_,Gate,Ready,Ids,Ids) :- !,
+    arrivals(Count,Ready), release(Count,Gate), join_all(Ids).
+start(N,Count,Goal,Gate,Ready,Acc,Ids) :-
+    with_worker(mt_test_support:gated(Goal,N,Gate,Ready),Id,
+        mt_test_support:start_next(N,Count,Goal,Gate,Ready,[Id|Acc],Ids)).
+start_next(N,Count,Goal,Gate,Ready,Acc,Ids) :-
+    M is N-1, start(M,Count,Goal,Gate,Ready,Acc,Ids).
+
 /* Goal and Body are explicitly module-qualified by callers. Body must join
    and check normal outcomes; cleanup cancels/reaps an unjoined worker. */
 with_worker(Goal,Id,Body) :-
@@ -29,7 +48,22 @@ cleanup_workers([Id|Ids]) :-
     catch(thread_join(Id,_),_,true),
     cleanup_workers(Ids).
 
-must(Goal) :- (call(Goal) -> true ; throw(assertion_failed(Goal))).
-
+gated(Goal,N,Gate,Ready) :-
+    thread_send_message(Ready,ready), thread_get_message(Gate,start),
+    catch(call(Goal,N),Error,(writeln(worker_exception(N,Error)),fail)).
+arrivals(0,_) :- !.
+arrivals(N,Q) :- thread_get_message(Q,ready), M is N-1, arrivals(M,Q).
+release(0,_) :- !.
+release(N,Q) :- thread_send_message(Q,start), M is N-1, release(M,Q).
+/* Join everyone before reporting the first failure. */
+join_all(Ids) :- statuses(Ids,Statuses), must_success(Statuses).
+statuses([],[]).
+statuses([Id|Ids],[Id-Status|Statuses]) :-
+    thread_join(Id,Status), statuses(Ids,Statuses).
+must_success([]).
+must_success([Id-Status|Statuses]) :-
+    ( Status==true -> must_success(Statuses)
+    ; throw(worker_failed(Id,Status)) ).
 repeat_test(0,_) :- !.
 repeat_test(N,Goal) :- must(Goal), M is N-1, repeat_test(M,Goal).
+must(Goal) :- (call(Goal) -> true ; throw(assertion_failed(Goal))).

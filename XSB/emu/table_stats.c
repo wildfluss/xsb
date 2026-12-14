@@ -307,8 +307,8 @@ void print_detailed_tablespace_stats(CTXTdecl) {
 	 "Table Space Usage (excluding asserted and interned tries) \n");
   printf("  Current Total Allocation:   %12" UIntfmt"  bytes\n"
   	 "  Current Total Usage:        %12" UIntfmt" bytes\n",
-	 (UInteger) (pspacesize[TABLE_SPACE]-trieassert_alloc),  
-	 (UInteger) (pspacesize[TABLE_SPACE]-trieassert_alloc-(tablespace_alloc-tablespace_used)));
+	 (UInteger) (mem_space_size(TABLE_SPACE)-trieassert_alloc),
+	 (UInteger) (mem_space_size(TABLE_SPACE)-trieassert_alloc-(tablespace_alloc-tablespace_used)));
 
   // Basic Trie Stuff
   if ( NodeStats_NumBlocks(btn) > 0 || HashStats_NumBlocks(btht) > 0 || NodeStats_NumBlocks(aln) > 0) {
@@ -519,8 +519,8 @@ void print_detailed_tablespace_stats(CTXTdecl) {
 
   printf("  Current Total Allocation:   %12"UIntfmt" bytes\n"
   	 "  Current Total Usage:        %12"UIntfmt" bytes\n",
-	 pspacesize[TABLE_SPACE]-trieassert_alloc,  
-	 pspacesize[TABLE_SPACE]-trieassert_alloc-(tablespace_alloc-tablespace_used));
+	 mem_space_size(TABLE_SPACE)-trieassert_alloc,
+	 mem_space_size(TABLE_SPACE)-trieassert_alloc-(tablespace_alloc-tablespace_used));
 
   //   printf("\n --------------------- Shared tables ---------------------\n");
 

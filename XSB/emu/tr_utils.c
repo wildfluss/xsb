@@ -91,7 +91,7 @@ void  abolish_subsumptive_call_single_nocheck_deltf(CTXTdeclc SubProdSF, int);
 extern int incr_table_update_safe_gl;
 #endif
 
-#if !defined(MULTI_THREAD) || defined(NON_OPT_COMPILE)
+#ifndef MULTI_THREAD
 double total_table_gc_time = 0;
 
 #define declare_timer double timer;
@@ -664,7 +664,7 @@ void delete_variant_call(CTXTdeclc VariantSF pSF, xsbBool should_warn) {
   int freeing_stack_size = 0;
 
 #if !defined(MULTI_THREAD) || defined(NON_OPT_COMPILE)
-  abol_subg_ctr++;
+  XSB_STAT_INC(abol_subg_ctr);
 #endif
   
 #ifdef DEBUG_ABOLISH
@@ -847,7 +847,7 @@ static void delete_variant_predicate_table(CTXTdeclc BTNptr x, xsbBool should_wa
   int freeing_stack_size = 0;
 
 #if !defined(MULTI_THREAD) || defined(NON_OPT_COMPILE)
-  abol_pred_ctr++;
+  XSB_STAT_INC(abol_pred_ctr);
 #endif
   
   if ( IsNULL(x) )
@@ -5923,14 +5923,14 @@ int table_inspection_function( CTXTdecl ) {
   case GET_CALLSTO_NUMBER: {
     VariantSF subgoal_frame;
     subgoal_frame = (VariantSF) ptoc_int(CTXTc 2);
-    ctop_int(CTXTc 3, subg_callsto_number(subgoal_frame));
+    ctop_int(CTXTc 3, SUBG_LOAD_CALLSTO_NUMBER(subgoal_frame));
     break;
   }
 
   case GET_ANSWER_NUMBER: {
     VariantSF subgoal_frame;
     subgoal_frame = (VariantSF) ptoc_int(CTXTc 2);
-    ctop_int(CTXTc 3, subg_ans_ctr(subgoal_frame));
+    ctop_int(CTXTc 3, SUBG_LOAD_ANSWER_CTR(subgoal_frame));
     break;
   }
 
@@ -5945,7 +5945,7 @@ int table_inspection_function( CTXTdecl ) {
     subgoal = (VariantSF)(tcp_subgoal_ptr(tcp));
     //    subgoal = (VariantSF) ptoc_int(CTXTc 2);
     //    printf("san %d\n",get_subgoal_answer_number(subgoal));
-    if ( subg_ans_ctr(subgoal) +1 >= (unsigned)ptoc_int(CTXTc 3) &&
+    if ( SUBG_LOAD_ANSWER_CTR(subgoal) +1 >= (unsigned)ptoc_int(CTXTc 3) &&
 	 !subg_is_completed(subgoal)) {
        schedule_ec(subgoal); 
        //       printf("scheduling ec\n");
@@ -6345,8 +6345,8 @@ case CALL_SUBS_SLG_NOT: {
     if (csf != NULL) {
       ctop_int(CTXTc 4,compl_leader_level(csf));
       ctop_int(CTXTc 5,(Integer)compl_subgoal_ptr(csf));
-      ctop_int(CTXTc 6,subg_callsto_number(compl_subgoal_ptr(csf)));
-      ctop_int(CTXTc 7,subg_ans_ctr(compl_subgoal_ptr(csf)));
+      ctop_int(CTXTc 6,SUBG_LOAD_CALLSTO_NUMBER(compl_subgoal_ptr(csf)));
+      ctop_int(CTXTc 7,SUBG_LOAD_ANSWER_CTR(compl_subgoal_ptr(csf)));
       ctop_int(CTXTc 8,subg_negative_initial_call(compl_subgoal_ptr(csf)));
       ctop_int(CTXTc 9,(Integer)tcp_ptcp(subg_cp_ptr(compl_subgoal_ptr(csf))));
     }
