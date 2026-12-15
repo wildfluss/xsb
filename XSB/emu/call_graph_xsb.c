@@ -691,6 +691,7 @@ static void dfs_outedges(CTXTdeclc callnodeptr call1,xsbBool inval_context){
 	itr = incr_callgraph_dfs[incr_callgraph_dfs_top].itr;
 	//	printf("1-top %d itr %p\n",incr_callgraph_dfs_top,itr);
 	if (!hashtable1_iterator_advance(itr)) {  // last element in the hash
+	  mem_dealloc(itr,sizeof(*itr),INCR_TABLE_SPACE);
 	  itr = 0;
 	  cn = incr_callgraph_dfs[incr_callgraph_dfs_top].cn;
 	  //	  if (inval_context == NOT_ABOLISHING || cn != call1)  {
