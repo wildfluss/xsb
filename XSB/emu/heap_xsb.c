@@ -159,6 +159,7 @@ unmarking marked strings.
 #include "realloc.h"       /* Heap - ls reallocation macros */
 #include "flags_xsb.h"     /* for checking whether functionality is enabled */
 #include "heap_xsb.h"
+#include "lifetime_audit.h"
 #include "io_builtins_xsb.h"
 #include "binding.h"       /* for PRE_IMAGE_TRAIL */
 #include "thread_xsb.h"	   /* for mutex definitions */
@@ -206,6 +207,11 @@ extern void mark_nonheap_strings(CTXTdecl);
 /* to choose between copying or sliding collector:
    its value is determined based on the the value of pflags[GARBAGE_COLLECT] */
 static xsbBool slide;
+#ifdef MULTI_THREAD
+/* The collector's mode, early-reset counters and profiling state are shared.
+   Keep collectors serialized without making queue holders wait on lifecycle. */
+static pthread_mutex_t heap_gc_mutex = PTHREAD_MUTEX_INITIALIZER;
+#endif
 
 #ifdef GC
 /* measuring fragmentation without collection - it also sets slide = 0 */
@@ -242,10 +248,10 @@ static int print_anyway = 0 ;
 #endif
 
 /* set to 1 while GC-ing (or other general memory mgmnt) to tell profiler */
+#ifndef MULTI_THREAD
 int garbage_collecting = 0;
 
 /* Whether to garbage collect strings on this heap gc or not. */
-#ifndef MULTI_THREAD
 int gc_strings = FALSE;
 #endif
 
@@ -256,7 +262,13 @@ size_t last_assert_space_size = 10000;
 
 /******* When to GC string space? *************/
 int should_gc_strings(CTXTdecl) {
+#ifndef MULTI_THREAD
   static int till_forced_string_gc = 1;  /* string collect first time */
+#else
+  /* Shared strings and interned terms cannot be reclaimed from one heap
+     while other engines still retain them. Decide once before marking. */
+  if (flags[NUM_THREADS] > 1) return FALSE;
+#endif
 
   /* every AUTO_STRING_GC_NTH time that heap gc is done, regardless */
   if (!(--till_forced_string_gc)) {
@@ -340,7 +352,8 @@ static size_t heap_marks_size;
 #ifndef MULTI_THREAD
 static double total_time_gc = 0 ;
 static UInteger total_collected = 0 ;
-static int num_gc = 0 ;
+int num_gc = 0 ;
+int num_gc_pending_chain = 0 ;
 #endif
 
 static int num_sgc = 0 ;
@@ -510,7 +523,8 @@ xsbBool glstack_realloc(CTXTdeclc size_t new_size, int arity)
     /* The limit handler can change the requested capacity. */
     new_size_in_bytes = new_size*K;
     new_size_in_cells = new_size_in_bytes/sizeof(Cell);
-    new_heap_bot = (CPtr)realloc(heap_bot, new_size_in_bytes);
+    new_heap_bot = lifetime_audit_fail(".xsb-fail-glstack") ? NULL :
+      (CPtr)realloc(heap_bot, new_size_in_bytes);
     if (new_heap_bot == NULL) {
       //      if (2*glstack.size == new_size) { /* if trying to double, try backing off, may not help */
 	size_t increment = new_size - glstack.size;
@@ -520,7 +534,8 @@ xsbBool glstack_realloc(CTXTdeclc size_t new_size, int arity)
 	  new_size_in_bytes = new_size*K ;
 	  new_size_in_cells = new_size_in_bytes/sizeof(Cell) ;
 	  //  if (!USER_MEMORY_LIMIT_EXHAUSTED(new_size))
-	    new_heap_bot = (CPtr)realloc(heap_bot, new_size_in_bytes);
+	    new_heap_bot = lifetime_audit_fail(".xsb-fail-glstack") ? NULL :
+	      (CPtr)realloc(heap_bot, new_size_in_bytes);
 	}
 	if (new_heap_bot == NULL) {
 	  //	  xsb_error("Not enough core to resize the Heap/Local Stack! (current: %"Intfmt"; resize %"Intfmt")",
@@ -651,6 +666,30 @@ xsbBool glstack_realloc(CTXTdeclc size_t new_size, int arity)
 
 int gc_heap(CTXTdeclc int arity, int ifStringGC)
 {
+  int automatic_strings = (ifStringGC == XSB_GC_STRINGS_AUTO);
+#ifdef MULTI_THREAD
+  int string_gc_locked;
+  pthread_mutex_lock(&heap_gc_mutex);
+  /* Message decoding can enter GC with a queue mutex held, while worker
+     creation/retirement holds th_mutex before locking queues. Never wait
+     for th_mutex here. Private heap GC can proceed without it; shared
+     string GC needs a singleton engine pinned through reclamation. */
+  string_gc_locked = (pthread_mutex_trylock(&th_mutex) == 0);
+  if (string_gc_locked && flags[NUM_THREADS] != 1) {
+    pthread_mutex_unlock(&th_mutex);
+    string_gc_locked = FALSE;
+  }
+  if (!string_gc_locked) {
+    gc_strings = FALSE;
+    /* Leave the shared request pending; rescanning a private heap cannot
+       reclaim shared strings while another engine or lifecycle operation runs. */
+    if (automatic_strings) {
+      pthread_mutex_unlock(&heap_gc_mutex);
+      return FALSE;
+    }
+  }
+#endif
+  if (automatic_strings) ifStringGC = TRUE;
 #ifdef GC
   CPtr p;
   double  begin_marktime, end_marktime,
@@ -667,6 +706,7 @@ int gc_heap(CTXTdeclc int arity, int ifStringGC)
   INIT_GC_PROFILE;
   if (pflags[GARBAGE_COLLECT] != NO_GC) {
     num_gc++ ;
+    if (isnonvar(cell((CPtr)glstack.low))) num_gc_pending_chain++ ;
     GC_PROFILE_PRE_REPORT;
     slide = (pflags[GARBAGE_COLLECT] == SLIDING_GC) | 
       (pflags[GARBAGE_COLLECT] == INDIRECTION_SLIDE_GC);
@@ -726,8 +766,14 @@ int gc_heap(CTXTdeclc int arity, int ifStringGC)
       xsb_exit( "stack clobbered");
     }
 
-    gc_strings = ifStringGC; /* default */
-    gc_strings = should_gc_strings(CTXT);  // collect strings for any reason?
+#ifdef MULTI_THREAD
+    if (string_gc_locked) {
+#endif
+      gc_strings = ifStringGC; /* default */
+      gc_strings = should_gc_strings(CTXT);  // collect strings for any reason?
+#ifdef MULTI_THREAD
+    }
+#endif
     marked = mark_heap(CTXTc arity, &marked_dregs);
     
     end_marktime = cpu_time();
@@ -892,7 +938,7 @@ int gc_heap(CTXTdeclc int arity, int ifStringGC)
   /*************** GC STRING-TABLE (already marked from heap) *******************/
 #ifndef NO_STRING_GC
 #ifdef MULTI_THREAD
-  if (flags[NUM_THREADS] == 1) {
+  if (string_gc_locked) {
 #endif
     if (gc_strings && (flags[STRING_GARBAGE_COLLECT] == 1)) {
       num_sgc++;
@@ -908,7 +954,7 @@ int gc_heap(CTXTdeclc int arity, int ifStringGC)
     /* update these even if no GC, to avoid too many calls just to gc strings */
     last_string_space_size = mem_space_size(STRING_SPACE);
     last_assert_space_size = mem_space_size(ASSERT_SPACE);
-    force_string_gc = FALSE;
+    XSB_ASYNINT_STORE(force_string_gc,FALSE);
 #ifdef MULTI_THREAD
   }
 #endif
@@ -920,6 +966,10 @@ int gc_heap(CTXTdeclc int arity, int ifStringGC)
 #endif /* GC */
   //  printf("   end gc(%ld), hf:%p,h:%p, space=%d\n",(long)(cpu_time()*1000),hfreg,hreg,(pb)top_of_localstk - (pb)top_of_heap);
 
+#ifdef MULTI_THREAD
+  if (string_gc_locked) pthread_mutex_unlock(&th_mutex);
+  pthread_mutex_unlock(&heap_gc_mutex);
+#endif
   return(TRUE);
 
 } /* gc_heap */

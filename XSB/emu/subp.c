@@ -183,6 +183,13 @@ Cell build_interrupt_chain(CTXTdecl) {
    allows it to avoid somewhat expensive pre-image trailing for most
    acyclic unifications, and yet catch them all, albeit later. */
 
+static inline CPtr next_unify_location(CPtr location, CPtr argument) {
+  UInteger depth = (UInteger)location;
+  /* Small values encode a depth, not an object address. In particular,
+     decrementing the sentinel 1 must not perform pointer arithmetic. */
+  return depth == 0 || depth > 100 ? argument : (CPtr)(depth - 1);
+}
+
 xsbBool unify_rat(CTXTdeclc Cell rop1, Cell rop2, CPtr op1loc) {
   register Cell op1, op2;
   op1 = rop1; op2 = rop2;
@@ -259,8 +266,7 @@ xsbBool unify_rat(CTXTdeclc Cell rop1, Cell rop2, CPtr op1loc) {
  label_both_list:
   if (op1 == op2) {return 1;}
 
-  if ((char *)op1loc > (char *)100) {
-    //    printf("ppil\n");
+  if ((UInteger)op1loc > 100) {
     push_pre_image_trail(op1loc,op2);
     cell(op1loc) = op2;
   }
@@ -268,10 +274,9 @@ xsbBool unify_rat(CTXTdeclc Cell rop1, Cell rop2, CPtr op1loc) {
   op1 = (Cell)(clref_val(op1));
   op2 = (Cell)(clref_val(op2));
   if ( !unify_rat(CTXTc cell((CPtr)op1), cell((CPtr)op2),
-		  (((op1loc==0||((char *)op1loc>(char *)100)))?((CPtr)op1):((CPtr)((char *)op1loc-1)))))
+		  next_unify_location(op1loc, (CPtr)op1)))
     { return 0; }
-  if ((op1loc==0||((char *)op1loc>(char *)100))) op1loc = ((CPtr)op1+1);
-  else op1loc = ((CPtr)((char *)op1loc-1));
+  op1loc = next_unify_location(op1loc, (CPtr)op1+1);
   op1 = cell((CPtr)op1+1);
   op2 = cell((CPtr)op2+1);
   goto tail_recursion;
@@ -291,8 +296,7 @@ xsbBool unify_rat(CTXTdeclc Cell rop1, Cell rop2, CPtr op1loc) {
     int arity = get_arity(((Pair)(CPtr)op1)->psc_ptr);
     if (arity == 0) {return 1;}
 
-    if ((char *)op1loc>(char *)100) {
-      //      printf("ppif\n");
+    if ((UInteger)op1loc>100) {
       push_pre_image_trail(op1loc,makecs(op2));
       cell(op1loc) = makecs(op2);
     }
@@ -300,13 +304,12 @@ xsbBool unify_rat(CTXTdeclc Cell rop1, Cell rop2, CPtr op1loc) {
       {
 	op1 = (Cell)((CPtr)op1+1); op2 = (Cell)((CPtr)op2+1);
 	if (!unify_rat(CTXTc cell((CPtr)op1), cell((CPtr)op2),
-		       (((op1loc==0||((char *)op1loc>(char *)100)))?((CPtr)op1):((CPtr)((char *)op1loc-1)))))
+		       next_unify_location(op1loc, (CPtr)op1)))
 	  {
 	    return 0;
 	  }
       }
-    if ((op1loc==0||((char *)op1loc>(char *)100))) op1loc = ((CPtr)op1+1);
-    else op1loc = ((CPtr)((char *)op1loc-1));
+    op1loc = next_unify_location(op1loc, (CPtr)op1+1);
     op1 = cell((CPtr)op1+1); 				
     op2 = cell((CPtr)op2+1);			
     goto tail_recursion;
@@ -651,6 +654,7 @@ int compare(CTXTdeclc const void * v1, const void * v2)
   Cell val1 = (Cell) v1 ;
   Cell val2 = (Cell) v2 ;
 
+ compare_again:
   XSB_Deref(val2);		/* val2 is not in register! */
   XSB_Deref(val1);		/* val1 is not in register! */
   if (val1 == val2) return 0;
@@ -744,14 +748,16 @@ int compare(CTXTdeclc const void * v1, const void * v2)
       }
       cptr1 = clref_val(val1);
       cptr2 = clref_val(val2);
-      for (arity2 = 1; arity2 <= arity1; arity2++) {
+      for (arity2 = 1; arity2 < arity1; arity2++) {
 	if (islist(val2))
 	  comp = compare(CTXTc (void*)cell(cptr1+arity2), (void*)cell(cptr2+arity2-1));  
 	else
 	  comp = compare(CTXTc (void*)cell(cptr1+arity2), (void*)cell(cptr2+arity2));
-	if (comp) break;
+	if (comp) return comp;
       }
-      return comp;
+      val1 = cell(cptr1+arity1);
+      val2 = cell(cptr2+arity1-(islist(val2) ? 1 : 0));
+      goto compare_again;
     }
     break;
   case XSB_LIST:
@@ -762,7 +768,10 @@ int compare(CTXTdeclc const void * v1, const void * v2)
       cptr2 = clref_val(val2);
       comp = compare(CTXTc (void*)cell(cptr1), (void*)cell(cptr2));
       if (comp) return comp;
-      return compare(CTXTc (void*)cell(cptr1+1), (void*)cell(cptr2+1));
+      /* Do not consume a native stack frame for every list tail. */
+      val1 = cell(cptr1+1);
+      val2 = cell(cptr2+1);
+      goto compare_again;
     }
     break;
   case XSB_ATTV:
@@ -956,7 +965,9 @@ xsbBool startInterruptThread(SOCKET intSocket)
 extern Integer if_profiling;
 extern Integer prof_gc_count;
 extern Integer prof_int_count;
+#ifndef MULTI_THREAD
 extern int garbage_collecting;
+#endif
 
 void setProfileBit(void *place_holder) {
 #ifdef MULTI_THREAD

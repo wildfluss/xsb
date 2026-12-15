@@ -97,7 +97,7 @@ DllExport char* call_conv string_find(const char *str, int insert) {
     string_table_increment_and_check_for_overflow;
     if ((mem_space_size(STRING_SPACE) > 4*last_string_space_size) &&
 	(mem_space_size(ASSERT_SPACE) < 2*last_assert_space_size)) {
-      force_string_gc = TRUE;
+      XSB_ASYNINT_STORE(force_string_gc,TRUE);
     }
   }
   else

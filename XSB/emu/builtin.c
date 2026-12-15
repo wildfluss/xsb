@@ -2395,6 +2395,12 @@ int builtin_call(CTXTdeclc byte number)
       ctop_int(CTXTc 2, pspacetot + (pdl.size + glstack.size + tcpstack.size + complstack.size) * K);
       break;
     }
+    case 6: /* Heap collections on this engine. */
+      ctop_int(CTXTc 2,num_gc);
+      break;
+    case 7: /* Collections that began with a pending interrupt. */
+      ctop_int(CTXTc 2,num_gc_pending_chain);
+      break;
     default: xsb_domain_error(CTXTc "xwam_state_case",ptoc_tag(CTXTc 1),"xwam_state/2",1);
     }
     break;

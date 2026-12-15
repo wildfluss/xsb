@@ -178,6 +178,13 @@ inline static void swap_with_tag(CTXTdeclc CPtr p, CPtr q, int tag)
 #define sort_stack_empty \
 (stack_index == 0)
 
+#ifdef XSBFD_GC_QSORT
+static int xsbfd_gc_compare_size_t(const void *left, const void *right)
+{
+  size_t a = *(const size_t *)left, b = *(const size_t *)right;
+  return a < b ? -1 : (a > b ? 1 : 0);
+}
+#elif !defined(XSBFD_GC_NORANDOM)
 static void randomize_data(size_t *data, size_t size)
 {
   size_t i,j;
@@ -187,9 +194,14 @@ static void randomize_data(size_t *data, size_t size)
     mem_swap((data+i), (data+j));
   }
 }
+#endif
 
 static void sort_buffer(size_t *indata, size_t insize)
 {
+#ifdef XSBFD_GC_QSORT
+  qsort(indata, insize + 1, sizeof(size_t), xsbfd_gc_compare_size_t);
+  return;
+#else
   size_t *left, *right, *pivot;
   size_t *data, size;
   size_t *addr_stack[4000];
@@ -200,7 +212,9 @@ static void sort_buffer(size_t *indata, size_t insize)
   size_t begin_sorting, end_sorting;
 #endif
   
+#ifndef XSBFD_GC_NORANDOM
   randomize_data(indata,insize);
+#endif
 
 #ifdef GC_PROFILE
   if (verbose_gc)
@@ -256,6 +270,7 @@ static void sort_buffer(size_t *indata, size_t insize)
     fprintf(stddbg,"{GC} Sorting took %f ms.\n", (double)
 	    (end_sorting - begin_sorting)*1000/CLOCKS_PER_SEC);
   }
+#endif
 #endif
 }
 

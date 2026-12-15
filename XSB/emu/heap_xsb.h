@@ -57,6 +57,9 @@
 
 /*----- The following functions are used in other parts of the system --*/
 
+/* Defer automatic string requests when shared strings cannot be collected. */
+#define XSB_GC_STRINGS_AUTO 2
+
 DllExport extern int  gc_heap(CTXTdeclc int, int);
 extern size_t  mark_heap(CTXTdeclc int,size_t *);
 DllExport extern void glstack_ensure_space(CTXTdeclc size_t,int);

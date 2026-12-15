@@ -591,6 +591,7 @@ int _native_cleanup_running;
 
   UInteger _assert_gc_count;
   UInteger _retract_gc_count;
+  int _garbage_collecting, _till_forced_string_gc, _num_gc_pending_chain;
 
 } ;
 
@@ -875,6 +876,9 @@ int _native_cleanup_running;
 #define simplAnsStack (th->_simplAnsStack)
 #define read_canonical_return_location (th->_read_canonical_return_location)
 #define gc_strings (th->_gc_strings)
+#define garbage_collecting (th->_garbage_collecting)
+#define till_forced_string_gc (th->_till_forced_string_gc)
+#define num_gc_pending_chain (th->_num_gc_pending_chain)
 #define  SL_header		(th->_SL_header)
 
 #define  cell_array                         (th->_cell_array)
@@ -990,6 +994,11 @@ extern xsbBucket *search_bucket(Cell name, xsbHashTable *tbl,
 				enum xsbHashSearchOp search_op);
 #endif
 
+
+#ifndef MULTI_THREAD
+#define xsb_thread_id 0
+extern int num_gc, num_gc_pending_chain;
+#endif
 
 /* The first two reserved heap cells hold the pending interrupt list. */
 #define int_head_addr ((CPtr)glstack.low)

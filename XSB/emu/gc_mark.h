@@ -284,6 +284,7 @@ inline static char * pr_tr_marked(CTXTdeclc CPtr cell_ptr)
 #define MAXS 3700
 #define push_to_mark(p) mark_stack[mark_top++] = p
 #define mark_overflow   (mark_top >= MAXS)
+
 static int mark_cell(CTXTdeclc CPtr cell_ptr)
 {
   CPtr p ;
@@ -291,7 +292,12 @@ static int mark_cell(CTXTdeclc CPtr cell_ptr)
   Integer i;
   int  m, arity, tag ;
   int  mark_top = 0 ;
-  CPtr mark_stack[MAXS+MAX_ARITY+1] ;
+  /* mark_top is bounded by MAXS: once the explicit worklist is full we
+     recurse for the remaining branch.  Reserving MAX_ARITY here used to
+     allocate a 65535-cell stack frame (~512 KiB) on every mark_cell call,
+     even though normal arities are tiny and the loop never needs that
+     reserve.  Check capacity at each push below instead. */
+  CPtr mark_stack[MAXS+1] ;
 
   m = 0 ;
  mark_more:
@@ -317,7 +323,7 @@ static int mark_cell(CTXTdeclc CPtr cell_ptr)
     } else {
       cell_ptr = clref_val(cell_val) ;
       if (mark_overflow)
-	{ m += mark_cell(CTXTc cell_ptr+1) ; }
+        { m += mark_cell(CTXTc cell_ptr+1) ; }
       else push_to_mark(cell_ptr+1) ;
       goto safe_mark_more ;
     }
@@ -340,11 +346,13 @@ static int mark_cell(CTXTdeclc CPtr cell_ptr)
       arity = get_arity((Psc)(cell_val)) ;
       p = ++cell_ptr ;
       if (arity > 0) {
-	if (mark_overflow )
-	  { while (--arity)
-	      { m += mark_cell(CTXTc ++p) ; }
-	  }
-	else while (--arity) push_to_mark(++p) ;
+	while (--arity) {
+	  ++p;
+	  if (mark_overflow)
+	    m += mark_cell(CTXTc p);
+	  else
+	    push_to_mark(p);
+	}
       }
       goto mark_more ;
     }
@@ -358,9 +366,7 @@ static int mark_cell(CTXTdeclc CPtr cell_ptr)
     }
 
 #ifndef NO_STRING_GC
-#ifdef MULTI_THREAD
-  if (flags[NUM_THREADS] == 1)
-#endif
+  /* gc_heap pins the singleton decision before enabling gc_strings. */
     if (gc_strings && (flags[STRING_GARBAGE_COLLECT] == 1)) {
       if (tag == XSB_STRING) {
 	char *astr = string_val(cell_val);
@@ -462,7 +468,7 @@ static int mark_root(CTXTdeclc Cell cell_val)
       if (!points_into_heap(cell_ptr)) return(0) ;
       v = *cell_ptr ;
 #ifndef NO_STRING_GC
-      if (gc_strings && (flags[STRING_GARBAGE_COLLECT] == 1 && flags[NUM_THREADS] == 1))
+      if (gc_strings && (flags[STRING_GARBAGE_COLLECT] == 1))
 	mark_if_string(v,"attv 1");
 #endif
       pointer_from_cell(CTXTc v,&tag,&whereto) ;
@@ -474,7 +480,7 @@ static int mark_root(CTXTdeclc Cell cell_val)
       }
       v = *(++cell_ptr) ;
 #ifndef NO_STRING_GC
-      if (gc_strings && (flags[STRING_GARBAGE_COLLECT] == 1 && flags[NUM_THREADS] == 1))
+      if (gc_strings && (flags[STRING_GARBAGE_COLLECT] == 1))
 	mark_if_string(v,"attv 2");
 #endif
       pointer_from_cell(CTXTc v,&tag,&whereto) ;
@@ -491,9 +497,6 @@ static int mark_root(CTXTdeclc Cell cell_val)
 
 #ifndef NO_STRING_GC
     case XSB_STRING:
-#ifdef MULTI_THREAD
-  if (flags[NUM_THREADS] == 1)
-#endif
     if (gc_strings && (flags[STRING_GARBAGE_COLLECT] == 1)) {
       char *sstr = string_val(cell_val);
       if (sstr && (string_find_safe(sstr) == sstr))
@@ -598,6 +601,13 @@ inline static size_t mark_trail_section(CTXTdeclc CPtr begintr, CPtr endtr)
 	/* it must be a ls pointer, but for safety
 	   we take into account between_h_ls */
 	if (points_into_ls(trailed_cell))
+	  /* A trail entry for a cell below the topmost used local-stack cell
+	     belongs to a popped frame: the cell is dead and untrailing will
+	     reset it.  Chasing its stale content here would preserve garbage
+	     and, once the heap cell has been reused, report a bad STR
+	     pointer; live cells are all at or above top_of_localstk and are
+	     still marked defensively below. */
+	if (trailed_cell >= top_of_localstk)
 	  { i = trailed_cell - ls_top ;
 	  if (! ls_marked(i))
 	    {
@@ -1056,14 +1066,24 @@ void mark_code_strings(CTXTdeclc int pflag, CPtr inst_addr, CPtr end_addr) {
   }
 }
 
+/* A private predicate may have clause storage only on a retired engine. */
+static void mark_dynamic_code_strings(CTXTdeclc Psc predicate)
+{
+  PrRef prref = dynpredep_to_prref(CTXTc get_ep(predicate));
+  ClRef clref;
+  CPtr code_beg, code_end;
+  if (!prref) return;
+  clref = db_get_clause_code_space(prref,(ClRef)NULL,&code_beg,&code_end);
+  while (clref) {
+    mark_code_strings(CTXTc 0,code_beg,code_end);
+    clref = db_get_clause_code_space(prref,clref,&code_beg,&code_end);
+  }
+}
+
 void mark_atom_and_code_strings(CTXTdecl) {
   size_t i;
   Pair pair_ptr, mod_pair_ptr;
-  PrRef prref;
-  ClRef clref;
-  CPtr code_beg, code_end;
 
-  //  printf("marking atoms in usermod\n");
   for (i = 0; i < symbol_table.size; i++) {
     if (symbol_table.table[i] != NULL) {
       for (pair_ptr = (Pair)symbol_table.table[i]; pair_ptr != NULL;
@@ -1075,38 +1095,26 @@ void mark_atom_and_code_strings(CTXTdecl) {
 	  string = string_val((get_data((pair_psc(pair_ptr)))));
 	  mark_string(string,"filename");
 	}
-	if (get_type(pair_psc(pair_ptr)) == T_DYNA) {
-	  //printf("mark dc for usermod:%s/%d\n",string,get_arity(pair_psc(pair_ptr)));
-	  prref = dynpredep_to_prref(CTXTc get_ep(pair_psc(pair_ptr))); // fix for multi-threading to handle dispatch for privates 
-	  if (prref) {
-	    clref = db_get_clause_code_space(prref,(ClRef)NULL,&code_beg,&code_end);
-	    while (clref) {
-	      mark_code_strings(CTXTc 0,code_beg,code_end);
-	      clref = db_get_clause_code_space(prref,clref,&code_beg,&code_end);
-	    }
-	  }
-	}
+	if (get_type(pair_psc(pair_ptr)) == T_DYNA)
+	  mark_dynamic_code_strings(CTXTc pair_psc(pair_ptr));
       }
     }
   }
   for (mod_pair_ptr = (Pair)flags[MOD_LIST]; 
        mod_pair_ptr != NULL; 
        mod_pair_ptr = pair_next(mod_pair_ptr)) {
+    Cell filename = (Cell)get_ep(pair_psc(mod_pair_ptr));
     mark_string(get_name(pair_psc(mod_pair_ptr)),"mod");
+    /* The loader keeps the module's interned filename in its entry point. */
+    if (isstring(filename))
+      mark_string(string_val(filename),"module filename");
     pair_ptr = (Pair) get_data(pair_psc(mod_pair_ptr));
     if ((Integer)pair_ptr != 1) { // not global mod 
       while (pair_ptr != NULL) {
 	char *string = get_name(pair_psc(pair_ptr));
 	mark_string(string,"mod atom");
-	if (get_type(pair_psc(pair_ptr)) == T_DYNA) {
-	  //if (strcmp(get_name(pair_psc(pair_ptr)),"ipObjectSpec_T")==0) printf("mark dc for %s:%s/%d\n",get_name(pair_psc(mod_pair_ptr)),string,get_arity(pair_psc(pair_ptr)));
-	  prref = dynpredep_to_prref(CTXTc get_ep(pair_psc(pair_ptr)));
-	  clref = db_get_clause_code_space(prref,(ClRef)NULL,&code_beg,&code_end);
-	  while (clref) {
-	    mark_code_strings(CTXTc 0,code_beg,code_end);
-	    clref = db_get_clause_code_space(prref,clref,&code_beg,&code_end);
-	  }
-	}
+	if (get_type(pair_psc(pair_ptr)) == T_DYNA)
+	  mark_dynamic_code_strings(CTXTc pair_psc(pair_ptr));
 	pair_ptr = pair_next(pair_ptr);
       }
     }
@@ -1129,4 +1137,3 @@ void mark_nonheap_strings(CTXTdecl) {
 
 }
 #endif /* ndef NO_STRING_GC */
-

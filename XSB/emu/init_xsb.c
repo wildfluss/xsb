@@ -1245,6 +1245,7 @@ void init_thread_structures(CTXTdecl)
   bt_storage_hash_table.table = NULL;
 
   num_gc = 0;
+  num_gc_pending_chain = 0;
   total_time_gc = 0;
   total_collected = 0;
 
@@ -1293,6 +1294,8 @@ void init_thread_structures(CTXTdecl)
   th->_simplification_depth = 0;
   th->_read_canonical_return_location = NULL;
   th->_gc_strings = FALSE;
+  th->_garbage_collecting = FALSE;
+  th->_till_forced_string_gc = 1;
   th->_SL_header = NULL;
   th->_SL_max_level = 0;
 
@@ -1658,6 +1661,7 @@ void init_machine(CTXTdeclc int glsize, int tcpsize,
   total_time_gc = 0;
   total_collected = 0;
   num_gc = 0;
+  num_gc_pending_chain = 0;
   vcs_tnot_call = 0;
 
   heap_marks = NULL;

@@ -1,0 +1,54 @@
+:- table retained/2.
+:- dynamic clause_probe/2.
+
+test :-
+    test_unify_depth,
+    intern_term(sentinel(main),Keep),
+    run_workers(8,gc_threads:worker),
+    /* Once all workers have joined, shared strings/interned records may
+       be collected. Preserve and then reuse a live main-engine record. */
+    gc_heap, must(Keep==sentinel(main)),
+    intern_term(sentinel(main),Again), must(Again==Keep),
+    writeln(gc_threads_ok).
+test_long :- repeat_test(5,gc_threads:test).
+
+/* Distinct terms cross the delayed rational-unification depth both through
+   recursive structure arguments and through list/structure tail iteration.
+   Cycles must terminate; failed unifications must undo their early bindings. */
+test_unify_depth :-
+    deep_terms(20,A,B), must(A=B),
+    deep_lists(20,C,D), must(C=D),
+    E=cycle(E), F=cycle(F), must(E=F),
+    G=[a|G], H=[a|H], must(G=H),
+    ( I=bound, deep_terms(20,J,K), J=K, fail ; must(var(I)) ),
+    must(\+ (L=pair(M,left), N=pair(bound,right), L=N)),
+    must(var(M)),
+    writeln(gc_threads_unify_depth_ok).
+deep_terms(0,leaf(X,X),leaf(Y,Y)) :- !.
+deep_terms(N,branch(A,A),branch(B,B)) :-
+    Next is N-1, deep_terms(Next,A,B).
+deep_lists(0,[],[]) :- !.
+deep_lists(N,[item(A)|As],[item(B)|Bs]) :-
+    Next is N-1, deep_terms(12,A,B), deep_lists(Next,As,Bs).
+worker(N) :- expand_heap, rounds(20,N).
+rounds(0,_) :- !.
+rounds(I,N) :-
+    retained(N,List), must(length(List,6000)),
+    intern_term(tag(N,interned),Intern),
+    must(Intern==tag(N,interned)),
+    put_attr(A,mt_gc_probe,tag(N,Intern)), Live=live(A,A,List,Intern),
+    copy_term(pair(X,X,List),Copy), must(Copy=pair(Y,Y,List)), must(var(Y)),
+    thread_send_message(message(N,X,X,List,Intern)),
+    assert(clause_probe(N,first)), assert(clause_probe(N,second)),
+    ( clause_probe(N,_), retractall(clause_probe(N,_)),
+      gc_heap, gc_dynamic(_), thread_yield,
+      must(get_attr(A,mt_gc_probe,tag(N,Intern))),
+      must(Live=live(A,A,List,Intern)), ! ),
+    thread_get_message(message(N,B,C,Received,ReceivedIntern)),
+    must(B==C), must(var(B)), must(Received==List), must(ReceivedIntern==Intern),
+    retained(N,Again), must(Again==List),
+    abolish_table_pred(gc_threads:retained(_,_)),
+    J is I-1, rounds(J,N).
+retained(N,List) :- payload(6000,N,List).
+payload(0,_,[]) :- !.
+payload(I,N,[cell(N,I)|Rest]) :- J is I-1, payload(J,N,Rest).

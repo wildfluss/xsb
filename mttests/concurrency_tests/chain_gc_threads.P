@@ -1,0 +1,256 @@
+:- compiler_options([xpp_on]).
+#include "thread_defs_xsb.h"
+
+:- thread_private attv_verified/2.
+:- dynamic attv_verified/2.
+
+/* Coverage fixture for the interrupt chain and call_cleanup lifetime:
+   exercises exception unwinds across call_cleanup, cuts across cleanup
+   scopes, backtracking with heap reclamation, deterministic completion,
+   and attributed-variable interrupts across GC while the chain is pending,
+   both sequentially and in overlapping workers. */
+
+test :-
+    install_attv_handler,
+    single_thread_check,
+    test_mt_core,
+    writeln(chain_gc_threads_ok), flush_output.
+
+test_long :-
+    repeat_test(3, chain_gc_threads:test),
+    writeln(chain_gc_threads_long_ok), flush_output.
+
+test_mt :-
+    install_attv_handler,
+    test_mt_core,
+    writeln(chain_gc_threads_mt_ok), flush_output.
+
+test_mt_core :-
+    xsb_flag(max_threads, Max),
+    Workers is Max - 1,
+    must(Workers > 0),
+    Rounds = 40,
+    message_queue_create(RQ, [max_terms(0)]),
+    call_cleanup(
+        ( run_workers(Workers, chain_gc_threads:worker(Rounds, RQ)),
+          Total is Workers * Rounds * 4,
+          collect_messages(Total, RQ, Messages),
+          verify_all_rounds(Workers, Rounds, Messages) ),
+        message_queue_destroy(RQ) ).
+
+single_thread_check :-
+    Rounds = 10,
+    message_queue_create(RQ, [max_terms(0)]),
+    call_cleanup(
+        ( worker(Rounds, RQ, 0),
+          Total is Rounds * 4,
+          collect_messages(Total, RQ, Messages),
+          verify_all_rounds(1, Rounds, Messages) ),
+        message_queue_destroy(RQ) ),
+    attv_test.
+
+worker(Rounds, RQ, _WorkerId) :-
+    xwam_state(7, PendingBefore),
+    chain_gc(Rounds, RQ),
+    attv_worker_round(5),
+    xwam_state(7, PendingAfter),
+    must(PendingAfter > PendingBefore).
+
+attv_worker_round(0) :- !.
+attv_worker_round(N) :-
+    retractall(attv_verified(_, _)),
+    make_dead_garbage(1500),
+    put_attr(V1, chain_gc_attv, marker(N, 1)),
+    put_attr(V2, chain_gc_attv, marker(N, 2)),
+    /* Queue two attributed-variable interrupts and run heap GC while
+       both interrupts sit in the pending chain. */
+    bind_and_force_gc_while_pending(V1, bound(N, 1), V2, bound(N, 2)),
+    must(attv_verified(marker(N, 1), bound(N, 1))),
+    must(attv_verified(marker(N, 2), bound(N, 2))),
+    findall(K-Val, attv_verified(marker(N, K), Val), Verified),
+    must(Verified == [1-bound(N, 1), 2-bound(N, 2)]),
+    M is N - 1,
+    attv_worker_round(M).
+
+chain_gc(0, _) :- !.
+chain_gc(N, RQ) :-
+    chain_round_cut(N, RQ),
+    chain_round_backtrack(N, RQ),
+    chain_round_det(N, RQ),
+    chain_round_throw(N, RQ),
+    M is N - 1,
+    chain_gc(M, RQ).
+
+/* 1. Exception unwinds across the call_cleanup scope:
+   unwind_stack queues the cleanup into the interrupt chain before the
+   outer catch handler runs. */
+chain_round_throw(C, RQ) :-
+    message_queue_create(Q),
+    catch(
+        call_cleanup(
+            ( build_garbage(200, _G),
+              chain_throw_across(Q, C) ),
+            chain_gc_threads:cleanup_counting(Q, throw(C), RQ) ),
+        deliberate_chain_gc(Tag),
+        must(Tag == C) ),
+    garbage_pressure(3).
+
+chain_throw_across(Q, C) :-
+    thread_send_message(Q, go),
+    throw(deliberate_chain_gc(C)).
+
+/* 2. Cut across a non-deterministic call_cleanup scope:
+   cut_code queues the cleanup into the interrupt chain and runs
+   allocate_env_and_call_check_ints. */
+chain_round_cut(C, RQ) :-
+    message_queue_create(Q),
+    thread_send_message(Q, go),
+    call_cleanup(
+        nondet_choice(Q, C),
+        chain_gc_threads:cleanup_counting(Q, cut(C), RQ) ),
+    !,
+    garbage_pressure(3).
+
+nondet_choice(_Q, _C) :- build_garbage(200, _).
+nondet_choice(_Q, _C) :- build_garbage(200, _).
+
+/* 3. Backtracking and heap reclamation across pending cleanup data:
+   The first choice succeeds, then GC runs while the call_cleanup choicepoint
+   and its handler term live on the stacks, then failure backtracks into the
+   second branch, and final failure triggers the cleanup clause. */
+chain_round_backtrack(C, RQ) :-
+    message_queue_create(Q),
+    thread_send_message(Q, go),
+    ( call_cleanup(
+          backtrack_branches(C),
+          chain_gc_threads:cleanup_counting(Q, backtrack(C), RQ) ),
+      gc_heap,
+      fail
+    ; true ),
+    garbage_pressure(3).
+
+backtrack_branches(C) :-
+    build_garbage(300, G),
+    must(G = [300-item(300)|_]),
+    must(integer(C)).
+backtrack_branches(C) :-
+    build_garbage(300, G),
+    gc_heap,
+    must(G = [300-item(300)|_]),
+    must(integer(C)).
+
+/* 4. Deterministic completion of call_cleanup after internal catch/GC: */
+chain_round_det(C, RQ) :-
+    message_queue_create(Q),
+    call_cleanup(
+        ( catch(chain_throw_across(Q, C), deliberate_chain_gc(Tag), must(Tag == C)),
+          garbage_pressure(2) ),
+        chain_gc_threads:cleanup_counting(Q, det(C), RQ) ),
+    garbage_pressure(2).
+
+cleanup_counting(Q, Key, RQ) :-
+    thread_get_message(Q, go),
+    message_queue_destroy(Q),
+    thread_send_message(RQ, done(Key)).
+
+build_garbage(0, []) :- !.
+build_garbage(N, [N-item(N)|Rest]) :-
+    M is N - 1,
+    build_garbage(M, Rest).
+
+garbage_pressure(0) :- !.
+garbage_pressure(N) :-
+    garbage_loop(150),
+    M is N - 1,
+    garbage_pressure(M).
+
+garbage_loop(0) :- !.
+garbage_loop(N) :-
+    findall(_X, aux_g(1, _Y), _L),
+    M is N - 1,
+    garbage_loop(M).
+aux_g(1, X) :- X is 1.
+
+collect_messages(0, _, []) :- !.
+collect_messages(N, RQ, [Msg|Rest]) :-
+    thread_get_message(RQ, Msg),
+    M is N - 1,
+    collect_messages(M, RQ, Rest).
+
+verify_all_rounds(_, 0, _) :- !.
+verify_all_rounds(Workers, C, Messages) :-
+    verify_key_count(Workers, throw(C), Messages),
+    verify_key_count(Workers, cut(C), Messages),
+    verify_key_count(Workers, backtrack(C), Messages),
+    verify_key_count(Workers, det(C), Messages),
+    M is C - 1,
+    verify_all_rounds(Workers, M, Messages).
+
+verify_key_count(Workers, Key, Messages) :-
+    count_done(Key, Messages, 0, Count),
+    ( Count =:= Workers -> true
+    ; throw(count_mismatch(Key, Workers, Count)) ).
+
+count_done(_, [], N, N) :- !.
+count_done(Key, [done(Key)|Rest], N, Total) :- !,
+    N1 is N + 1,
+    count_done(Key, Rest, N1, Total).
+count_done(Key, [_|Rest], N, Total) :-
+    count_done(Key, Rest, N, Total).
+
+/* Attributed-variable verification interrupts:
+   Binding an attributed variable inside an inline sequence queues the
+   interrupt on the chain before the next WAM call instruction.
+   Triggering test_heap / GC while the interrupt chain is non-empty proves
+   that the pending-chain/reclamation transition occurred. */
+install_attv_handler :-
+    install_verify_attribute_handler(chain_gc_attv, Attr, Target,
+        chain_gc_threads:chain_handler(Attr, Target), warning_off).
+
+attv_test :-
+    install_attv_handler,
+    xwam_state(6, GC0),
+    xwam_state(7, PendingGC0),
+    attv_round(15),
+    xwam_state(6, GC1),
+    xwam_state(7, PendingGC1),
+    must(GC1 > GC0),
+    must(PendingGC1 > PendingGC0),
+    writeln(attv_done), flush_output.
+
+attv_round(0) :- !.
+attv_round(N) :-
+    retractall(attv_verified(_, _)),
+    /* Allocate unreferenced heap garbage inside a child call so DeadGarbage
+       is not retained by a permanent variable in attv_round's frame. */
+    make_dead_garbage(1500),
+    put_attr(V1, chain_gc_attv, marker(N, 1)),
+    put_attr(V2, chain_gc_attv, marker(N, 2)),
+    /* Queue two attributed-variable interrupts and run heap GC while
+       both interrupts sit in the pending chain. */
+    bind_and_force_gc_while_pending(V1, bound(N, 1), V2, bound(N, 2)),
+    must(attv_verified(marker(N, 1), bound(N, 1))),
+    must(attv_verified(marker(N, 2), bound(N, 2))),
+    findall(K-Val, attv_verified(marker(N, K), Val), Verified),
+    must(Verified == [1-bound(N, 1), 2-bound(N, 2)]),
+    M is N - 1,
+    attv_round(M).
+
+make_dead_garbage(N) :-
+    build_garbage(N, G),
+    must(G = [N-item(N)|_]).
+
+bind_and_force_gc_while_pending(V1, B1, V2, B2) :-
+    /* Unifications are inlined, so they add both attributed-variable
+       interrupts to the interrupt chain without dispatching call_sub.
+       Ensure r1=1 (GC_GC_HEAP) and r2 is free by matching the head
+       arguments of inline_bind_and_gc(1, _Ret, V1, B1, V2, B2)! */
+    inline_bind_and_gc(1, _Ret, V1, B1, V2, B2).
+
+inline_bind_and_gc(_Mask, _Ret, V1, B1, V2, B2) :-
+    V1 = B1,
+    V2 = B2,
+    '_$builtin'(248).
+
+chain_handler(Attr, Target) :-
+    assert(attv_verified(Attr, Target)).

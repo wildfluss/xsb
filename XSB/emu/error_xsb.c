@@ -209,7 +209,7 @@ DllExport void call_conv xsb_throw_internal(CTXTdeclc prolog_term Ball, size_t B
   hreg_start = hreg;
   term_to_assert = makecs(hreg);
   bld_functor(hreg, exceptballpsc);
-  bld_int(hreg+1, xsb_thread_self());
+  bld_int(hreg+1, xsb_thread_id);
   cell(hreg+2) = Ball; hreg += 3;
 
   c_assert_code_to_buff(CTXTc term_to_assert);
@@ -308,7 +308,7 @@ DllExport void call_conv xsb_throw(CTXTdeclc prolog_term Ball)
   hreg_start = hreg;
   term_to_assert = makecs(hreg);
   bld_functor(hreg, exceptballpsc);
-  bld_int(hreg+1, xsb_thread_self());
+  bld_int(hreg+1, xsb_thread_id);
   cell(hreg+2) = Ball; hreg += 3;
 
   c_assert_code_to_buff(CTXTc term_to_assert);
@@ -808,10 +808,10 @@ void call_conv xsb_resource_error_nopred(char *resource, char *description,...)
   bld_cs((error_rec+2),(error_rec+5));
   bld_functor(error_rec+3, pair_psc(insert("resource_error",1,
 				    (Psc)flags[CURRENT_MODULE],&isnew)));
-  bld_string(error_rec+4,FlagBuf.string);
+  bld_string(error_rec+4,string_find(FlagBuf.string,1));
   bld_functor(error_rec+5, pair_psc(insert("context",2,
 				    (Psc)flags[CURRENT_MODULE],&isnew)));
-  bld_string(error_rec+6,MsgBuf.string);
+  bld_string(error_rec+6,string_find(MsgBuf.string,1));
   bld_copy(error_rec+7,build_xsb_backtrace(CTXT));
 
   xsb_throw_internal(CTXTc ball_to_throw, ball_len);

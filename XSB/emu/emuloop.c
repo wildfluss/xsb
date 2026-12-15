@@ -1559,8 +1559,8 @@ contcase:     /* the main loop */
 	    */
 	  }
 	}	/* are there any localy cached quantities that must be reinstalled ? */
-      } else if (force_string_gc) {
-	  gc_heap(CTXTc (int)op1,TRUE);
+      } else if (XSB_ASYNINT_LOAD(force_string_gc)) {
+	  gc_heap(CTXTc (int)op1,XSB_GC_STRINGS_AUTO);
 	}
   XSB_End_Instr()
 

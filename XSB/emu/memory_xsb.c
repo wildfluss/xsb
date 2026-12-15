@@ -497,7 +497,9 @@ DllExport void call_conv mem_dealloc(void *addr, size_t size, int category)
 
 
 /* === reallocate stack memory ============================================= */
+#ifndef MULTI_THREAD
 extern int garbage_collecting;
+#endif
 
 /*
  * Re-allocate the space for the trail and choice point stack data area
