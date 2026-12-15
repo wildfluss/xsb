@@ -1,0 +1,29 @@
+:- import install_verify_attribute_handler/5, put_attr/3 from machine.
+:- import call_cleanup/2 from standard.
+:- import findall/3 from setof.
+:- dynamic seen/1.
+:- export test/0, record_binding/2.
+
+record_binding(Key, Value) :- assert(seen(bound(Key,Value))).
+
+test :-
+    retractall(seen(_)),
+    install_verify_attribute_handler(root_probe, K, V,
+        pending_root_cleanup:record_binding(K,V), warning_off),
+    ( cut_scope, fail ; true ),
+    ( call_cleanup((X = a ; X = b), assert(seen(backtracked))),
+      assert(seen(answer(X))), fail ; true ),
+    catch(call_cleanup(throw(ball), assert(seen(thrown))), ball, true),
+    findall(Event, seen(Event), Events),
+    Events == [bound(first,1),bound(second,2),cut,answer(a),backtracked,answer(b),thrown],
+    writeln(pending_root_cleanup_ok).
+
+cut_scope :-
+    put_attr(A,root_probe,first), put_attr(B,root_probe,second),
+    bind_and_collect(1,_,A,B),
+    call_cleanup((true ; true), assert(seen(cut))),
+    !.
+
+/* Keep both attribute bindings pending until the GC builtin executes. */
+bind_and_collect(_Mask,_Result,A,B) :-
+    A = 1, B = 2, '_$builtin'(248).

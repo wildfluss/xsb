@@ -209,15 +209,6 @@ struct th_context
   CPtr _root_address;
 
   byte *_biarg;  /* builtin argument indexes */
-  /* Interrupt chain root cells: live outside the trimmable heap so heap
-     trims, GC relocation and the GC's heap-top placeholder cannot clobber
-     them.  _int_chain[0]/[1] are the head/tail cells' CONTENTS (the chain
-     pointers, or self-references when the chain is empty); their addresses
-     are stable for the thread's lifetime.  _int_chain_chained holds the
-     slide's CHAIN_BIT bookkeeping for the two cells. */
-  Cell _int_chain[2];
-  int _int_chain_chained;
-
   byte _bioldarg[20];
 
   CPtr _ptcpreg;
@@ -886,12 +877,6 @@ int _native_cleanup_running;
 #define gc_strings (th->_gc_strings)
 #define  SL_header		(th->_SL_header)
 
-#define int_head_addr		((CPtr)&(th->_int_chain[0]))
-#define int_tail_addr		((CPtr)&(th->_int_chain[1]))
-#define int_head		(th->_int_chain[0])
-#define int_tail		(th->_int_chain[1])
-#define int_chain_chained	(th->_int_chain_chained)
-
 #define  cell_array                         (th->_cell_array)
 #define  var_addr_accum                     (th->_var_addr_accum)
 #define  var_addr_accum_num                 (th->_var_addr_accum_num)
@@ -1006,12 +991,9 @@ extern xsbBucket *search_bucket(Cell name, xsbHashTable *tbl,
 #endif
 
 
-#ifndef MULTI_THREAD
-extern Cell int_chain[2];
-extern int int_chain_chained;
-#define int_head_addr (&int_chain[0])
-#define int_tail_addr (&int_chain[1])
-#define int_head int_chain[0]
-#define int_tail int_chain[1]
-#endif
+/* The first two reserved heap cells hold the pending interrupt list. */
+#define int_head_addr ((CPtr)glstack.low)
+#define int_tail_addr (int_head_addr + 1)
+#define int_head cell(int_head_addr)
+#define int_tail cell(int_tail_addr)
 #endif /* __CONTEXT_H__ */

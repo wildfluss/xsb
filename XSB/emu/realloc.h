@@ -86,7 +86,6 @@
 #define TO_AREG 4
 #define TO_HEAP 5
 #define TO_COMPL 6
-#define TO_INT 7
 
 
 /*------------------------- end of file realloc.h --------------------------*/

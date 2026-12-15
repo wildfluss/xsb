@@ -291,22 +291,6 @@ static CPtr copy_heap(CTXTdeclc size_t marked, CPtr begin_new_h, CPtr end_new_h,
 	}
     }
 
-    /* the interrupt chain root cells live outside the glstack (see
-       context.h): adapt their contents like any external pointer.  An
-       empty chain leaves them free (self-referencing into the CTXT): the
-       adaptation is skipped by hp_pointer_from_cell returning NULL... the
-       self-reference is a REF into the CTXT, not the heap, so q is NULL. */
-    { CPtr p;
-      p = int_head_addr;
-      contents = cell(p) ;
-      q = hp_pointer_from_cell(CTXTc contents,&tag) ;
-      if (q) adapt_if_copied(p, q, tag);
-      p = int_tail_addr;
-      contents = cell(p) ;
-      q = hp_pointer_from_cell(CTXTc contents,&tag) ;
-      if (q) adapt_if_copied(p, q, tag);
-    }
-
     /* now do the argument registers */
 
     { CPtr p;

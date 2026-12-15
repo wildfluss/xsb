@@ -104,11 +104,6 @@ static struct sigaction abrt_act, abrt_oact;
 void (*xsb_default_segfault_handler)(int); /* where the previous value of the
 					     SIGSEGV/SIGBUS handler is saved */
 
-#ifndef MULTI_THREAD
-Cell int_chain[2];
-int int_chain_chained;
-#endif
-
 /*
  * Put an attv interrupt into the interrupt chain. op1 is the related
  * attv, and op2 is the value (see verify_attributes/2).
@@ -163,17 +158,6 @@ Cell build_interrupt_chain(CTXTdecl) {
   bld_free(addr_tail);
 
   return(head); // addr of interrupt list
-}
-
-/* Called from untrail2 when an interrupt-chain root is restored on a
-   non-choice-point unwind path: clamp hreg above the restored chain so
-   later allocation cannot clobber it (the choice-point restore path does
-   this via clamp_hreg_to_int_chain; the retract/findall/env-switch unwind
-   paths did not). */
-Cell restore_int_root_value(CTXTdeclc Cell preimage) {
-  if (isnonvar(preimage) && islist(preimage))
-    clamp_hreg_to_chain(CTXTc preimage);
-  return preimage;
 }
 
 

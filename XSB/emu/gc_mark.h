@@ -223,11 +223,7 @@ static CPtr pointer_from_cell(CTXTdeclc Cell cell, int *tag, int *whereto)
        if (points_into_cp(retp)) *whereto = TO_CP ;
        else
 	 if (points_into_compl(retp)) *whereto = TO_COMPL ;
-	 else
-	   /* the interrupt-chain root cells live in the thread context */
-	   if (retp == (CPtr)int_head_addr || retp == (CPtr)int_tail_addr)
-	     *whereto = TO_INT ;
-	   else *whereto = TO_NOWHERE ;
+	 else *whereto = TO_NOWHERE ;
  return(retp) ;
 
 } /* pointer_from_cell */
@@ -899,13 +895,6 @@ size_t mark_heap(CTXTdeclc int arity, size_t *marked_dregs)
     //    printf("marking trieinstr_unif_stk(%d): %p to %p\n",rnum_in_trieinstr_unif_stk,trieinstr_unif_stk,trieinstr_unif_stkptr);
     marked += mark_region(CTXTc trieinstr_unif_stk,trieinstr_unif_stkptr);
   }
-  /* The interrupt chain root cells live outside the glstack (see
-     context.h); mark the pending chain through them.  An empty chain
-     leaves the root cells free (self-referencing into the CTXT): skip. */
-  if (isnonvar(int_head) && islist(int_head))
-    marked += mark_root(CTXTc int_head);
-  if (isnonvar(int_tail) && islist(int_tail))
-    marked += mark_root(CTXTc int_tail);
   /* The bottom heap cells hold the globalvar cell (glstack.low+2, see
      GLOBALVAR in builtin.c), accessed by fixed address, so the cells
      themselves must stay marked -- mark_region would only mark the stored

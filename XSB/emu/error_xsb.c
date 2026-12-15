@@ -1641,63 +1641,6 @@ int set_scope_marker(CTXTdecl)
    to execute a series of cleanup handlers.
 */   
 
-void clamp_hreg_to_chain(CTXTdeclc Cell chain) {
-  Cell cur, high = 0;
-  cur = chain;
-  XSB_Deref(cur);
-  while (islist(cur)) {
-    CPtr c1 = clref_val(cur);
-    Cell t, ht;
-    CPtr c2;
-    if ((Cell)(c1+2) > high) high = (Cell)(c1+2);
-    t = cell(c1);
-    XSB_Deref(t);
-    if (islist(t)) {
-      Cell op1;
-      c2 = clref_val(t);
-      if ((Cell)(c2+2) > high) high = (Cell)(c2+2);
-      /* committed entries keep the handler term inside op1's pair:
-	 op1 = [Mod | [Handler|nil]]; cover the handler's extent too */
-      op1 = cell(c2);
-      XSB_Deref(op1);
-      if (islist(op1)) {
-	CPtr q = clref_val(op1);
-	Cell cdr;
-	if ((Cell)(q+2) > high) high = (Cell)(q+2);
-	cdr = cell(q+1);
-	XSB_Deref(cdr);
-	if (islist(cdr)) {
-	  CPtr ic = clref_val(cdr);
-	  if ((Cell)(ic+2) > high) high = (Cell)(ic+2);
-	  ht = cell(ic);
-	  XSB_Deref(ht);
-	  if (isconstr(ht)) {
-	    CPtr ta = clref_val(ht);
-	    Psc p = get_str_psc(ht);
-	    CPtr te = ta + 1 + (p ? get_arity(p) : 0);
-	    if ((Cell)te > high) high = (Cell)te;
-	  }
-	}
-      }
-      ht = cell(c2+1);
-      XSB_Deref(ht);
-      if (isconstr(ht)) {
-    CPtr ta = clref_val(ht);
-    Psc p = get_str_psc(ht);
-    CPtr te = ta + 1 + (p ? get_arity(p) : 0);
-	if ((Cell)te > high) high = (Cell)te;
-      }
-    }
-    cur = cell(c1+1);
-    XSB_Deref(cur);
-  }
-  if ((Cell)hreg < high) hreg = (CPtr)high;
-}
-
-void clamp_hreg_to_int_chain(CTXTdecl) {
-  if (isnonvar(int_head)) clamp_hreg_to_chain(CTXTc int_head);
-}
-
 inline void  CHECK_CALL_CLEANUP(CTXTdeclc CPtr CurBreg) {	
   CPtr handler;
   Cell temp;

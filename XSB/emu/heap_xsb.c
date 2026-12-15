@@ -585,17 +585,14 @@ xsbBool glstack_realloc(CTXTdeclc size_t new_size, int arity)
     if ((size_t) cell_val & PRE_IMAGE_MARK) {
       /* remove tag */
       cell_val = (Cell) ((Cell) cell_val & ~PRE_IMAGE_MARK);
-      /* realloc and tag; the interrupt chain root cells live outside the
-         glstack and must not be adjusted */
-      if (! is_int_root_addr(cell_val))
-	realloc_ref_pre_image(cell_ptr,(CPtr)cell_val) ;
+      /* realloc and tag */
+      realloc_ref_pre_image(cell_ptr,(CPtr)cell_val) ;
       cell_ptr--;
       /* realoc pre-image */
       reallocate_heap_or_ls_pointer(cell_ptr);
     } else
 #endif
-      { if (! is_int_root_addr(cell_val))
-	  realloc_ref(cell_ptr,(CPtr)cell_val) ; }
+      realloc_ref(cell_ptr,(CPtr)cell_val) ;
   }
 
   /* Update the CP Stack pointers */
@@ -634,15 +631,6 @@ xsbBool glstack_realloc(CTXTdeclc size_t new_size, int arity)
 
   if (islist(delayreg))
     delayreg = (CPtr)makelist(clref_val(delayreg) + heap_offset);
-
-  /* the interrupt chain root cells live outside the glstack (see
-     context.h): their contents point into the heap and must follow the
-     relocation, like delayreg.  An empty chain leaves them free
-     (self-referencing into the CTXT): not adjusted. */
-  if (islist(int_head))
-    int_head = makelist(clref_val(int_head) + heap_offset);
-  if (islist(int_tail))
-    int_tail = makelist(clref_val(int_tail) + heap_offset);
 
   expandtime = cpu_time() - expandtime;
 

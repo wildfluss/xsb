@@ -127,21 +127,15 @@
   }
 #endif /* PRE_IMAGE_TRAIL */
 
-/* The interrupt chain root cells live outside the glstack (see
-   context.h): their trail entries must always be classified conditional,
-   regardless of where the CTXT lands numerically relative to the stacks. */
-#define is_int_root_addr(a)	((CPtr)(a) == int_head_addr || (CPtr)(a) == int_tail_addr)
-
 #define conditional(a)	( ((a) >= ebreg || (a) >= efreg) || \
-			  ((a) < hbreg  || (a) < hfreg) || \
-			  is_int_root_addr(a) )
+			  ((a) < hbreg  || (a) < hfreg) )
 
 #define pushtrail(a,v)	if (conditional(a)) { pushtrail0(a,v); }
 #define dpushtrail(a,v) pushtrail0(a,v)
 
 #ifdef PRE_IMAGE_TRAIL
 #define push_pre_image_trail(a, new_v)			\
-   if (conditional(a)) {push_pre_image_trail0(a, new_v)}
+  if (conditional(a)) {push_pre_image_trail0(a, new_v)}
 #endif /* PRE_IMAGE_TRAIL */
 
 /* --- binding -------------------------------------------------------- */
@@ -236,25 +230,16 @@
 
 #ifdef PRE_IMAGE_TRAIL	/* untrail2 is for pre_image trail. */
 
-/* Restoring an interrupt-chain root on a non-choice-point unwind path
-   (retract/findall/env-switch) can bring back a chain that sits above the
-   current hreg. Preserve it against subsequent heap allocation. */
-extern void clamp_hreg_to_chain(CTXTdeclc Cell chain);
-extern Cell restore_int_root_value(CTXTdeclc Cell preimage);
-
 #define untrail2(trail_ptr, addr)		\
   if (XSB_TRAIL_PREIMAGE(addr)) {		\
-    if (is_int_root_addr((Cell)(addr) & ~PRE_IMAGE_MARK))	\
-      bld_copy0((CPtr)((addr) - PRE_IMAGE_MARK),	\
-		restore_int_root_value(CTXTc cell((CPtr)trail_ptr - 3))); \
-    else						\
-      bld_copy0((CPtr)((addr) - PRE_IMAGE_MARK),	\
-		cell((CPtr)trail_ptr - 3));	\
+    bld_copy0((CPtr)((addr) - PRE_IMAGE_MARK),	\
+	      cell((CPtr)trail_ptr - 3));	\
   }						\
   else						\
     bld_free((CPtr)(addr))
 
 #endif /* PRE_IMAGE_TRAIL */
+
 
 /* --- testing location of variable ----------------------------------- */
 

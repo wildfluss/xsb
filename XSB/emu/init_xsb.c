@@ -1552,12 +1552,6 @@ void init_machine(CTXTdeclc int glsize, int tcpsize,
 
   initialize_glstack((CPtr) glstack.low, ((CPtr)glstack.high) - 1);
 
-  /* The interrupt chain root cells live outside the glstack (see
-     context.h); initialize them to free, i.e. pointing at themselves. */
-  int_head = (Cell)int_head_addr;
-  int_tail = (Cell)int_tail_addr;
-  int_chain_chained = 0;
-
   tcpstack.low = (byte *)malloc(tcpstack.init_size * K);
   if (!tcpstack.low)
     xsb_initialization_exit("Not enough core for the Trail and Choice Point Stack!");

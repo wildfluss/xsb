@@ -483,12 +483,8 @@ typedef struct compl_susp_choice_point {
     if (efreg_on_top(t_ereg)) ebreg = efreg;\
     else if (ereg_on_top(t_ereg)) ebreg = t_ereg - *(cpreg-(2*sizeof(Cell)-3))+1;
 
-extern void clamp_hreg_to_int_chain(CTXTdecl);
-extern void clamp_hreg_to_chain(CTXTdeclc Cell chain);
-
 #define restore_some_wamregs(t_breg, t_ereg) \
     if (hbreg >= hfreg) hreg = hbreg; else hreg = hfreg; \
-    clamp_hreg_to_int_chain(CTXT); \
     cpreg = cp_cpreg(t_breg); \
     t_ereg = cp_ereg(t_breg); \
     trieinstr_unif_stkptr = trieinstr_unif_stk - 1
