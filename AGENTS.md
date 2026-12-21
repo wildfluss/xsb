@@ -4,6 +4,8 @@
 The core sources live under `XSB/`, with C code in `XSB/emu`, Prolog sources in `XSB/cmplib`, `XSB/syslib`, and `XSB/lib`, optional add-ons in `XSB/packages`, and docs/examples in `XSB/docs` and `XSB/examples`. Test suites are separated: `xsbtests/` holds the primary regression scripts, while `mttests/` hosts multithreaded/concurrency tests. Build configuration and autoconf tooling live in `XSB/build`.
 
 ## Documentation
+
+For multithreading port decisions and regressions involving pending interrupts, heap collection, or cleanup, consult the [multithreading maintenance notes](XSB/docs/MULTI-THREADING.html).
 The XSB manuals are in `XSB/docs/userman` in word-processor (`.wd`) and plain-text (`.txt`) formats. The top-level overview in `XSB/README` is a quick map of key directories and packages. Link to these docs in PRs when behavior or interfaces change.
 
 ## Build, Test, and Development Commands

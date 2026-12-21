@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>XSB multithreading maintenance notes</title>
+<style>
+body { max-width: 48rem; margin: 3rem auto; padding: 0 1.2rem; font: 1.05rem/1.55 system-ui, sans-serif; color: #222; }
+h1, h2 { font-family: Georgia, serif; line-height: 1.2; }
+h2 { margin-top: 2rem; }
+li { margin: .65rem 0; }
+a { color: #145885; }
+code { font-size: .93em; }
+</style>
+</head>
+<body>
+<main>
+<h1>XSB multithreading maintenance notes</h1>
+<p>This file records port decisions that a future maintainer may need to revisit. Each entry identifies the symptom, the relevant commits, and the tests that distinguish the possible causes.</p>
+
+<h2 id="interrupt-roots">Pending interrupts across heap collection and unwind</h2>
+<p><strong>Recheck the December 15, 2026 root restoration if an attributed-variable handler goes missing, runs twice, or sees the wrong binding after collection, stack growth, backtracking, cut, or throw.</strong> Duplicate or missing <code>call_cleanup/2</code> cleanup after a cut or exception is another reason to revisit this change. The same queue layout is used by the single-threaded and multithreaded engines.</p>
+
+<p>Public commit <code>cb8fa94d7</code> restored the queue head and tail to the first two cells at the bottom of the heap. The third cell holds <code>globalvar/1</code>. The list nodes were already on the heap. All three reserved cells must survive collection at their fixed offsets. A pending chain must still reach the same bindings in order after relocation, and normal trailing must restore the right queue on backtracking. The private cut rule was preserved. An earlier experiment that discarded interrupt-root trail records at cut produced a second cleanup when execution later backtracked. <a href="../../xsbtests/attv_tests/pending_root_cleanup.P">Cut and backtracking regression</a>.</p>
+
+<h3>How to recheck</h3>
+<ol>
+<li>Save the failing goal sequence, collector mode and worker count. Run it in a fresh process and repeat it in one process. If attribution is unclear, compare <code>01b8b0009</code> (external roots) with <code>cb8fa94d7</code> (heap roots alone) under the same conditions. The next commit, <code>af2f852c4</code>, changed collector locking and shared string reclamation. A failure that appears only at that step points to a different investigation.</li>
+<li>For a suspected relocation problem, run the native fixture against matching ST and MT builds with <code>copying</code>, <code>sliding</code>, and <code>indirection</code>. It queues two distinct interrupts, expands the global/local stack, forces compaction, and inspects the head, tail, payload order, and fixed global variable before dispatch. <a href="../../mttests/prolog_tests/interrupt_root_gc.c">Native relocation fixture</a>.</li>
+<li>For a handler or cleanup discrepancy, run the <code>attv_tests</code> group in both engines and check the event sequence, including how many times cleanup ran. For a worker-only failure, run the focused shell script with the absolute path to the MT executable. It also tests pending chains through all three collectors. <a href="../../xsbtests/attv_tests/pending_root_cleanup.P">Expected event sequence</a> · <a href="../../mttests/concurrency_tests/test_heap_gc.sh">MT test runner</a>.</li>
+</ol>
+<p>During validation of the private port, the relocation and cleanup checks passed in ST and MT. The full ST suite passed its enabled tests. The root-only and combined MT builds had the same 14 failing <code>xsbtests</code> names and the same 15 legacy <code>mttests</code> mismatches as the pre-change control. For a later failure, compare its actual output with the control under the conditions that reproduce it.</p>
+</main>
+</body>
+</html>
