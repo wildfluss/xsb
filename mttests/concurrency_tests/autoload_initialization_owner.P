@@ -1,0 +1,14 @@
+:- export ready/1.
+:- dynamic ready/1 as shared.
+:- import hold/1 from autoload_initialization_gate.
+:- import concat_atom/2 from string.
+:- import must/1 from mt_test_support.
+:- import set_prolog_flag/2 from curr_sym.
+
+:- retractall(ready(_)),hold(Mode),set_prolog_flag(unknown,error),
+   concat_atom([autoload_initialization_,missing],Missing),
+   (catch(call(Missing),Error,true)
+    -> must(Error=error(existence_error(predicate,_),_))
+    ; throw(nested_missing_predicate_failed_without_error)),
+   (Mode == error -> throw(autoload_initialization_failed)
+    ; assert(ready(initialized))).

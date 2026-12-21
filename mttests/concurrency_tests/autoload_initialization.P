@@ -1,0 +1,94 @@
+:- compiler_options([xpp_on]).
+#include "builtin.h"
+
+test :- wave(cold),cases,writeln(autoload_initialization_ok).
+test_long :- wave(cold),repeat_test(4,autoload_initialization:cases),
+    writeln(autoload_initialization_long_ok).
+cases :-
+    wave(normal),wave(meta),wave(meta_args),wave(meta_qualified),wave(native),
+    wave(error),wave(normal),wave(cancel_waiter),wave(cancel_meta),
+    wave(cancel_meta_args),wave(cancel_meta_qualified),wave(cancel_native),
+    wave(cancel_owner),wave(normal),abandon_scope_case.
+
+wave(Mode) :-
+    message_queue_create(Ready),
+    call_cleanup(with_release(Mode,Ready),safe_destroy_queue(Ready)).
+with_release(Mode,Ready) :-
+    message_queue_create(Release),
+    call_cleanup(with_results(Mode,Ready,Release),safe_destroy_queue(Release)).
+with_results(Mode,Ready,Release) :-
+    message_queue_create(Results),
+    call_cleanup(
+      (autoload_initialization_gate:configure(Ready,Release,Mode),
+       with_worker(autoload_initialization:load_owner(Mode,Results),Owner,
+         autoload_initialization:owner_ready(Mode,Ready,Release,Results,Owner))),
+      safe_destroy_queue(Results)).
+owner_ready(Mode,Ready,Release,Results,Owner) :-
+    thread_get_message(Ready,initializing),
+    with_worker(autoload_initialization:late_call(Mode,Ready,Results),Caller,
+      autoload_initialization:caller_ready(Mode,Ready,Release,Results,Owner,Caller)).
+caller_ready(Mode,Ready,Release,Results,Owner,Caller) :-
+    thread_get_message(Ready,calling),
+    with_worker(autoload_initialization:unrelated(Results),Other,
+      autoload_initialization:other_ready(Mode,Release,Results,Owner,Caller,Other)).
+other_ready(Mode,Release,Results,Owner,Caller,Other) :-
+    thread_get_message(Results,unrelated_ok),thread_join(Other,OtherStatus),
+    must(OtherStatus==true),
+    % Readiness uses queues; this interval asserts that the call stays blocked.
+    thread_sleep(0.05),must(\+ thread_peek_message(Results,late(_))),
+    finish(Mode,Release,Results,Owner,Caller).
+
+finish(Mode,Release,Results,Owner,Caller) :-
+    (Mode==cancel_waiter ; Mode==cancel_meta ; Mode==cancel_meta_args ;
+     Mode==cancel_meta_qualified ; Mode==cancel_native),!,
+    thread_cancel(Caller),thread_join(Caller,Cancelled),must(Cancelled=cancelled(_)),
+    thread_send_message(Release,finish),thread_get_message(Results,owner(loaded)),
+    thread_join(Owner,Status),must(Status==true).
+finish(cancel_owner,_,Results,Owner,Caller) :- !,
+    thread_cancel(Owner),thread_join(Owner,Cancelled),must(Cancelled=cancelled(_)),
+    thread_get_message(Results,late(false)),thread_join(Caller,Status),must(Status==true).
+finish(Mode,Release,Results,Owner,Caller) :-
+    thread_send_message(Release,finish),thread_get_message(Results,owner(OwnerResult)),
+    (Mode==error -> must(OwnerResult==error(autoload_initialization_failed)),Expected=false
+     ; must(OwnerResult==loaded),Expected=true),
+    thread_get_message(Results,late(Expected)),
+    thread_join(Owner,OwnerStatus),must(OwnerStatus==true),
+    thread_join(Caller,CallerStatus),must(CallerStatus==true).
+
+load_owner(Mode,Results) :-
+    catch(((Mode==cold -> autoload_initialization_owner:ready(initialized)
+            ; psc_insertmod(autoload_initialization_owner,0,Module),
+              psc_ep(Module,Filename),
+              load_object_file(Filename,autoload_initialization_owner,0)),Result=loaded),
+          Error,(Error=error(thread_cancel,_) -> throw(Error) ; Result=error(Error))),
+    thread_send_message(Results,owner(Result)).
+late_call(Mode,Ready,Results) :-
+    thread_send_message(Ready,calling),
+    (late_ready(Mode) -> Result=true ; Result=false),
+    thread_send_message(Results,late(Result)).
+late_ready(Mode) :-
+    (Mode==meta ; Mode==cancel_meta),!,owner_goal(Goal),call(Goal).
+late_ready(Mode) :-
+    (Mode==meta_args ; Mode==cancel_meta_args),!,
+    term_new_mod(autoload_initialization_owner,ready,Goal),call(Goal,initialized).
+late_ready(Mode) :-
+    (Mode==meta_qualified ; Mode==cancel_meta_qualified),!,
+    Goal=..[':',autoload_initialization_owner,ready],call(Goal,initialized).
+late_ready(Mode) :-
+    (Mode==native ; Mode==cancel_native),!,owner_goal(Goal),call0(Goal).
+late_ready(_) :- autoload_initialization_owner:ready(initialized).
+owner_goal(Goal) :-
+    term_new_mod(autoload_initialization_owner,ready(initialized),Goal).
+unrelated(Results) :- thread_send_message(Results,unrelated_ok).
+
+% Model interruption between native scope creation and Prolog cleanup setup.
+abandon_scope_case :-
+    psc_insertmod(autoload_initialization_owner,0,Module),psc_ep(Module,Filename),
+    with_worker(autoload_initialization:abandon_scope(Filename),Id,
+                autoload_initialization:after_abandon(Id)).
+abandon_scope(Filename) :-
+    begin_scope(1,Filename,_),thread_exit(abandoned_scope).
+begin_scope(_Mode,_Filename,_Token) :- '_$builtin'(LOADER_INIT_SCOPE).
+after_abandon(Id) :-
+    thread_join(Id,Status),must(Status==exited(abandoned_scope)),
+    must(autoload_initialization_owner:ready(initialized)).

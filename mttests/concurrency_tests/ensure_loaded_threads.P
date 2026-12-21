@@ -1,0 +1,12 @@
+test :- wave,writeln(ensure_loaded_threads_ok).
+test_long :- repeat_test(8,ensure_loaded_threads:wave),writeln(ensure_loaded_threads_long_ok).
+wave :-
+    compile(ensure_loaded_fixture),
+    run_workers(8,ensure_loaded_threads:worker).
+worker(N) :-
+    repeat_test(5,ensure_loaded_threads:round(N)).
+round(N) :-
+    ensure_loaded(ensure_loaded_fixture),
+    ensure_loaded_fixture:probe(100,N,N),
+    catch(ensure_loaded(missing_ensure_loaded_fixture),Missing,true),must(nonvar(Missing)),
+    ensure_loaded(ensure_loaded_fixture),ensure_loaded_fixture:probe(1,N,N).

@@ -1,0 +1,28 @@
+test :- wave,writeln(loading_stack_ok).
+test_long :- repeat_test(8,loading_stack:wave),writeln(loading_stack_long_ok).
+wave :-
+    message_queue_create(Ready),
+    call_cleanup(with_gate(Ready),safe_destroy_queue(Ready)).
+with_gate(Ready) :-
+    message_queue_create(Gate),
+    call_cleanup(with_worker(loading_stack:coordinate(Ready,Gate),Coordinator,
+                            loading_stack:run_wave(Ready,Gate,Coordinator)),safe_destroy_queue(Gate)).
+run_wave(Ready,Gate,Coordinator) :-
+    run_workers(8,loading_stack:worker(Ready,Gate)),
+    thread_join(Coordinator,Status),must(Status==true).
+coordinate(Ready,Gate) :-
+    arrivals(8,Ready),release(8,Gate,read),
+    arrivals(8,Ready),release(8,Gate,pop).
+arrivals(0,_) :- !.
+arrivals(N,Queue) :- thread_get_message(Queue,ready),M is N-1,arrivals(M,Queue).
+release(0,_,_) :- !.
+release(N,Queue,Phase) :- thread_send_message(Queue,Phase),M is N-1,release(M,Queue,Phase).
+worker(Ready,Gate,N) :-
+    concat_atom([stack_entry_,N],Name),push_loaded_file(Name,Key),
+    call_cleanup(check_source(Ready,Gate,Name),safe_pop(Key)).
+check_source(Ready,Gate,Name) :-
+    thread_send_message(Ready,ready),thread_get_message(Gate,read),
+    current_loaded_file(File),
+    thread_send_message(Ready,ready),thread_get_message(Gate,pop),
+    must(str_sub(Name,File)).
+safe_pop(Key) :- (pop_loaded_file(Key) -> true ; true).

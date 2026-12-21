@@ -1,0 +1,4 @@
+:- compiler_options([xpp_on]).
+:- export value/1.
+#define PREPROCESSOR_STATE_VALUE 7
+value(PREPROCESSOR_STATE_VALUE).

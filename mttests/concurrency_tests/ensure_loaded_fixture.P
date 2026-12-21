@@ -1,0 +1,5 @@
+:- export probe/3.
+:- import thread_yield/0 from thread.
+probe(0,Value,Value) :- !.
+probe(Count,Value,Result) :-
+    thread_yield,Next is Count-1,probe(Next,Value,Result).

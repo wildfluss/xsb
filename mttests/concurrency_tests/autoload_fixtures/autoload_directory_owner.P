@@ -1,0 +1,4 @@
+:- export observed_directory/1.
+:- dynamic observed_directory/1 as shared.
+:- import cwd/1 from shell.
+:- cwd(Directory),assert(observed_directory(Directory)).

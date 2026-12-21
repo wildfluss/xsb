@@ -1,0 +1,14 @@
+/* Native resources must return to the same quiescent level after every
+   joined worker has exited. The external checker owns both file gates. */
+test :- repeat_test(10,native_join_threads:joined),
+    gate(native_join_before),
+    repeat_test(1000,native_join_threads:joined),
+    gate(native_join_after),
+    writeln(native_join_ok), flush_output.
+joined :- must(thread_create(true,Id)),
+    call_cleanup((thread_join(Id,Status), Joined=true, must(Status==true)),
+        ( var(Joined) -> catch(thread_cancel(Id),_,true),
+                         catch(thread_join(Id,_),_,true)
+        ; true )).
+gate(Name) :- writeln(Name), flush_output, wait_gate(Name).
+wait_gate(Name) :- ( file_exists(Name) -> true ; thread_yield, wait_gate(Name) ).

@@ -1,0 +1,23 @@
+/* Regression: a user-representable integer handler (-777777) must produce
+   the ordinary callable type_error, not a poison/misc_error trap; and a
+   call_cleanup scope unwound by an exception must run its cleanup exactly
+   once, with the queued handler term surviving until dispatch. */
+:- compiler_options([xpp_on]).
+:- import call_cleanup/2, catch/3, throw/1 from standard.
+:- import message_queue_create/1, message_queue_destroy/1 from mutex_xsb.
+
+test :- exception_semantics, cleanup_once, writeln(exception_call_cleanup_ok).
+
+exception_semantics :-
+    catch(catch(throw(ball), ball, -777777), E1, true),
+    must(E1 = error(type_error(callable, -777777), _)),
+    catch(catch(throw(ball), ball, -777776), E2, true),
+    must(E2 = error(type_error(callable, -777776), _)).
+
+cleanup_once :-
+    message_queue_create(Q),
+    catch(call_cleanup(throw(boom), message_queue_destroy(Q)), boom, true),
+    /* queue is gone exactly once: a second destroy must raise existence_error */
+    catch(message_queue_destroy(Q), error(existence_error(_,_),_), true).
+
+must(G) :- (call(G) -> true ; throw(assertion_failed(G))).

@@ -1,0 +1,9 @@
+:- export configure/3,hold/1.
+:- dynamic channels/3 as shared.
+:- import thread_send_message/2,thread_get_message/2 from mutex_xsb.
+
+configure(Ready,Release,Mode) :-
+    retractall(channels(_,_,_)),assert(channels(Ready,Release,Mode)).
+hold(Mode) :-
+    channels(Ready,Release,Mode),
+    thread_send_message(Ready,initializing),thread_get_message(Release,finish).

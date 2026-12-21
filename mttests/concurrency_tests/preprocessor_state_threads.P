@@ -1,0 +1,12 @@
+test :- wave,writeln(preprocessor_state_threads_ok).
+test_long :- repeat_test(8,preprocessor_state_threads:wave),
+    writeln(preprocessor_state_threads_long_ok).
+
+wave :-
+    unset_preprocessing_done,
+    run_workers(1,preprocessor_state_threads:worker),
+    enqueue_preprocessor(gpp),must(dequeue_preprocessor(gpp,_)).
+
+worker(_) :-
+    compile(preprocessor_state_fixture),
+    preprocessor_state_fixture:value(7).

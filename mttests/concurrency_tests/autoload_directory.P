@@ -1,0 +1,10 @@
+test :- prepare(Directory),wave(Directory),writeln(autoload_directory_ok).
+test_long :- prepare(Directory),repeat_test(8,autoload_directory:wave(Directory)),
+    writeln(autoload_directory_long_ok).
+prepare(Directory) :-
+    cwd(Directory),concat_atom([Directory,'/autoload_fixtures'],Library),
+    add_lib_dir(Library).
+wave(Directory) :- run_workers(8,autoload_directory:worker(Directory)).
+worker(Directory,_) :-
+    must(autoload_directory_owner:observed_directory(Directory)),
+    cwd(After),must(After==Directory).

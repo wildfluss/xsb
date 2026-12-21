@@ -1,0 +1,29 @@
+test :- message_queue_create(Q),
+    call_cleanup(repeat_test(100,overlap_min:one(Q)),message_queue_destroy(Q)),
+    writeln(overlap_min_ok).
+test_alias :- message_queue_create(Q),
+    call_cleanup(repeat_test(100,overlap_min:one_alias(Q)),message_queue_destroy(Q)),
+    writeln(overlap_alias_ok).
+test_long :- repeat_test(5,overlap_min:test_alias),
+    writeln(overlap_alias_long_ok).
+one_alias(Q) :- must(thread_create(overlap_min:worker(Q),Id,[alias(mt_overlap)])),
+    call_cleanup((one_body(Q,Id),
+                  must(\+ thread_property(mt_overlap,alias(mt_overlap)))),
+                 cleanup(Id)).
+one(Q) :- thread_create(overlap_min:worker(Q),Id),
+    call_cleanup(one_body(Q,Id),cleanup(Id)).
+one_body(Q,Id) :- thread_get_message(Q,ready),
+    thread_send_message(Id,exit), thread_get_message(Q,exiting(Outcome)),
+    must(Outcome==done),
+    thread_detach(Id), wait_gone(Id,100000).
+worker(Q) :- thread_send_message(Q,ready), thread_get_message(exit),
+    thread_send_message(Q,exiting(done)), thread_exit(done).
+wait_gone(Id,N) :-
+    ( catch(thread_property(Id,detached(_)),_,fail) ->
+        N>0, M is N-1, thread_yield, wait_gone(Id,M)
+    ; true ).
+cleanup(Id) :-
+    ( catch(thread_property(Id,detached(_)),_,fail) ->
+        catch(thread_cancel(Id),_,true),
+        catch(thread_detach(Id),_,true), wait_gone(Id,100000)
+    ; true ).
