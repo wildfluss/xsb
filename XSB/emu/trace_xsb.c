@@ -155,7 +155,8 @@ void total_stat(CTXTdeclc double elapstime) {
     abtht,		/* Asserted Basic Trie Hash Tables */
     tstht;		/* Time Stamp Trie Hash Tables */
   
-  size_t pnde_space_alloc, pnde_space_used, num_de_blocks, num_dl_blocks, num_pnde_blocks,    i;
+  size_t pnde_space_alloc, pnde_space_used, num_de_blocks, num_dl_blocks, num_pnde_blocks;
+  int  i;
 
   UInteger de_count, dl_count, de_space_alloc, de_space_used, total_alloc, total_used, 
     dl_space_alloc, dl_space_used, tablespace_sm_alloc, tablespace_sm_used, tablespace_sm_free, pspacetot, 
@@ -850,7 +851,8 @@ NodeStats
   UInteger dl_space_alloc, dl_space_used,  de_space_alloc, de_space_used, tc_avail;
 
   size_t
-    num_de_blocks, num_dl_blocks, num_pnde_blocks,i;
+    num_de_blocks, num_dl_blocks, num_pnde_blocks;
+  int i;
 
   tbtn = node_statistics(&smTableBTN);             tbtht = hash_statistics(CTXTc &smTableBTHT);
   varsf = subgoal_statistics(CTXTc &smVarSF);      prodsf = subgoal_statistics(CTXTc &smProdSF);
