@@ -120,7 +120,7 @@ is_small_int_list0(sym('.',2,_,_),[integer(N),Symbol],[N|IL0],IL) :-
 	(Symbol = constant(sym([],0,_,_))
 	 ->	IL = IL0
 	 ;	Symbol = structure(Sym,Args),
-		is_small_int_list(Sym,Args,IL0,IL)
+		is_small_int_list0(Sym,Args,IL0,IL)
 	).
 
 /*======================================================================*/
