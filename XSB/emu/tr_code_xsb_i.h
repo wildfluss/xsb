@@ -214,6 +214,28 @@
 
 /*----------------------------------------------------------------------*/
 
+/*
+ * Use this, not check_glstack_overflow(), inside a trie instruction.  The
+ * collectors and glstack_realloc() mark and relocate trieinstr_unif_stk,
+ * but know nothing of trieinstr_vars, whose entries 0..trieinstr_vars_num
+ * may point into the heap and are read by later unify_with_trie_val
+ * instructions of the same traversal.  So push those entries onto
+ * trieinstr_unif_stk while the heap may move, then pop them back.
+ * (Outside of a traversal the entries may be stale, so trieinstr_vars
+ * itself must not be treated as a root by the collectors.)
+ */
+#define trie_check_glstack_overflow() {					\
+  if ((pb)top_of_localstk < (pb)top_of_heap + OVERFLOW_MARGIN) {	\
+    int tvi, tvnum = trieinstr_vars_num;				\
+    will_overflow_trieinstr_unif_stk(tvnum+1);				\
+    for (tvi = 0; tvi <= tvnum; tvi++)					\
+      *(++trieinstr_unif_stkptr) = (Cell) trieinstr_vars[tvi];		\
+    glstack_ensure_space(CTXTc 0,0);					\
+    for (tvi = tvnum; tvi >= 0; tvi--)					\
+      trieinstr_vars[tvi] = (CPtr) *(trieinstr_unif_stkptr--);		\
+  }									\
+}
+
 #define unify_with_trie_numcon {					\
   XSB_Deref(*trieinstr_unif_stkptr);					       	\
   if (isref(*trieinstr_unif_stkptr)) {						\
@@ -250,7 +272,7 @@
       new_heap_free(hreg);					\
     }								\
     trieinstr_unif_stkptr += arity;					\
-    check_glstack_overflow(0,pcreg,0);				\
+    trie_check_glstack_overflow();				\
   }								\
   else if (isattv(*trieinstr_unif_stkptr)) {				\
     attv_dbgmsg(">>>> add_interrupt in unify_with_trie_str\n");	\
@@ -263,7 +285,7 @@
       new_heap_free(hreg);					\
     }								\
     trieinstr_unif_stkptr += arity;					\
-    check_glstack_overflow(0,pcreg,0);				\
+    trie_check_glstack_overflow();				\
   }   								\
   else {							\
     CPtr temp = (CPtr)*trieinstr_unif_stkptr;				\
@@ -291,7 +313,7 @@
     *(++trieinstr_unif_stkptr) = (Cell) hreg;        /* tail of list */		\
     new_heap_free(hreg);						\
     new_heap_free(hreg);						\
-    check_glstack_overflow(0,pcreg,0);					\
+    trie_check_glstack_overflow();					\
   }									\
   else if (isattv(*trieinstr_unif_stkptr)) {					\
     attv_dbgmsg(">>>> add_interrupt in unify_with_trie_list\n");	\
@@ -302,7 +324,7 @@
     *(++trieinstr_unif_stkptr) = (Cell) hreg;        /* head of list */		\
     new_heap_free(hreg);						\
     new_heap_free(hreg);						\
-    check_glstack_overflow(0,pcreg,0);					\
+    trie_check_glstack_overflow();					\
   }									\
   else {								\
     CPtr temp = (CPtr)*trieinstr_unif_stkptr;					\
@@ -412,7 +434,7 @@
   new_heap_free(hreg);							\
   *trieinstr_unif_stkptr = (Cell) hreg;						\
   new_heap_free(hreg);							\
-  check_glstack_overflow(0,pcreg,0);					\
+  trie_check_glstack_overflow();					\
 }
 
 #ifdef UNDEFINED
@@ -436,7 +458,7 @@
   new_heap_free(hreg);							\
   *trieinstr_unif_stkptr = (Cell) hreg;						\
   new_heap_free(hreg);							\
-  check_glstack_overflow(0,pcreg,0);					\
+  trie_check_glstack_overflow();					\
 }
 #endif
 

@@ -1,0 +1,72 @@
+/* Heap garbage collection and heap expansion during a lookup in
+   trie-indexed dynamic code.
+
+   While it builds a list, structure or attributed variable, a trie
+   instruction can cause the heap to be collected or expanded.  The bindings
+   of the trie's variables (trieinstr_vars) must then be updated along with
+   all other references into the heap.  When they were not, a lookup could
+   return terms that differed from those in the call.
+
+   Each fact below repeats its variables many times in its last argument, so
+   that much of the heap is allocated inside the lookups, and the loops leave
+   garbage behind, so that the heap must be collected or expanded there.
+   Every lookup is checked against the same term built without the trie.
+   The number of wrong lookups should always be 0.
+
+   test.sh runs this file under each garbage collector, and with none. */
+
+:- import put_attr/3 from machine.
+
+:- dynamic fact/2.
+:- index(fact/2,trie).
+
+test :-
+	run(plain,4,50,15000),
+	run(attv,8,25,15000),
+	run(plain,200,20,1500),
+	run(attv,200,20,1500).
+
+run(Mode,NVars,Reps,Lookups) :-
+	retractall(fact(_,_)),
+	add_fact(1,NVars,Reps), add_fact(2,NVars,Reps), add_fact(3,NVars,Reps),
+	loop(Lookups,Mode,NVars,Reps,0,Wrong),
+	write(wrong(Mode,NVars,Wrong)), nl.
+
+add_fact(Branch,NVars,Reps) :-
+	functor(Call,f,NVars),
+	Call =.. [_|Vars],
+	expected(Reps,Branch,Vars,Out),
+	assert(fact(Call,Out)).
+
+expected(0,_,_,[]) :- !.
+expected(Reps,Branch,Args,[g(Branch,Args)|Rest]) :-
+	Reps1 is Reps-1,
+	expected(Reps1,Branch,Args,Rest).
+
+loop(0,_,_,_,Wrong,Wrong) :- !.
+loop(N,Mode,NVars,Reps,Wrong0,Wrong) :-
+	call_args(NVars,N,Mode,Args),
+	Call =.. [f|Args],
+	Branch is N mod 3 + 1,
+	lookup(Call,Branch,Out),
+	expected(Reps,Branch,Args,Expected),
+	(Out == Expected -> Wrong1 = Wrong0 ; Wrong1 is Wrong0+1),
+	N1 is N-1,
+	loop(N1,Mode,NVars,Reps,Wrong1,Wrong).
+
+/* Some branches are reached only by backtracking into the trie. */
+lookup(Call,Branch,Out) :-
+	fact(Call,Out), Out = [g(Branch0,_)|_], Branch0 == Branch, !.
+lookup(_,_,no_answer).
+
+/* Mix structures, variables and (in attv mode) attributed variables. */
+call_args(0,_,_,[]) :- !.
+call_args(I,N,Mode,[Arg|Args]) :-
+	Kind is I mod 3,
+	call_arg(Kind,Mode,I,N,Arg),
+	I1 is I-1,
+	call_args(I1,N,Mode,Args).
+
+call_arg(0,attv,I,N,Arg) :- !, put_attr(Arg,trie_heap_gc,v(N,I)).
+call_arg(1,_,I,N,s(N,I,_)) :- !.
+call_arg(_,_,_,_,_).

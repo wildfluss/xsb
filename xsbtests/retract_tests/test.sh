@@ -33,3 +33,9 @@ options=$2
 #---------------------------------------
 ../gentest.sh "$XEMU $options" test_retra_gc_nongen_fancy "test."
 #---------------------------------------
+    # Heap gc and expansion during lookups in trie-indexed code.
+../gentest.sh "$XEMU $options" test_trie_heap_gc "test."
+../gentest.sh "$XEMU $options -g sliding" test_trie_heap_gc "test."
+../gentest.sh "$XEMU $options -g copying" test_trie_heap_gc "test."
+../gentest.sh "$XEMU $options -g none" test_trie_heap_gc "test."
+#---------------------------------------
