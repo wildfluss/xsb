@@ -1,0 +1,133 @@
+/* A retract that binds an attributed variable runs the variable's handlers
+   between finding a fact and deleting it.  The handlers may use tries, which
+   must not change the fact that is deleted.  They may also retract the same
+   fact, or collect garbage.  Each case is run with the facts in a
+   trie-indexed predicate and in an ordinary one: both must do the same.
+
+   The exceptions are the trie_only cases, in which a handler retracts the
+   fact that the outer retract has found.  Ordinary dynamic code does not
+   handle these yet: XSB exits, or a fact is lost. */
+
+:- import put_attr/3, install_verify_attribute_handler/4, xwam_state/2 from machine.
+:- import member/2 from basics.
+:- import retract_nr/1 from assert.
+:- import trie_create/2, trie_intern/2, trie_interned/2 from intern.
+
+:- dynamic trie_fact/1, other/1.
+:- index(trie_fact/1,trie).
+:- index(other/1,trie).
+:- dynamic plain_fact/1, action/2, interned/1.
+:- table tabled/1.
+tabled(1).
+tabled(2).
+
+:- install_verify_attribute_handler(retract_attv,_Attr,Value,handler(Value)).
+
+handler(Value) :-
+	action(Action,Pred),
+	(act(Action,Pred,Value) -> true ; Action \== reject).
+
+fact(Pred,Arg,Fact) :- Fact =.. [Pred,Arg].
+
+act(nothing,_,_).
+% Lookups and updates in other tries
+act(other_hit,_,_) :- other(q).
+act(other_miss,_,_) :- other(none).
+act(other_retract,_,_) :- retract(other(q)).
+act(other_assert,_,_) :- assert(other(new)).
+act(table,_,_) :- tabled(2).
+act(interned_hit,_,_) :- interned(T), trie_interned(k(1),T).
+act(interned_add,_,_) :- interned(T), trie_intern(k(3),T).
+% The same predicate
+act(same_hit,P,_) :- fact(P,a,F), call(F).
+act(same_miss,P,_) :- fact(P,none,F), call(F).
+act(same_assert,P,_) :- fact(P,new,F), assert(F).
+act(retract_other,P,_) :- fact(P,a,F), retract(F).
+act(retract_same,P,V) :- fact(P,V,F), retract(F), !.
+act(retract_same_nr,P,V) :- fact(P,V,F), retract_nr(F), !.
+act(retract_all,P,_) :- fact(P,_,F), retractall(F).
+% Rejecting a match makes retract try the next fact.
+act(reject,_,V) :- V \== b.
+act(reject_all,_,_) :- fail.
+act(throw,_,_) :- throw(from_handler).
+% Without protection these free the leaf, and then reuse its space.
+act(gc,_,_) :- gc_dynamic(_), gc_heap.
+act(retract_same_gc,P,V) :- act(retract_same,P,V), gc_dynamic(_), refill(P).
+act(retract_all_gc,P,V) :- act(retract_all,P,V), gc_dynamic(_), refill(P).
+
+refill(P) :- fact(P,n1,F1), assert(F1), fact(P,n2,F2), assert(F2).
+
+
+case_name(nothing).      case_name(other_hit).       case_name(other_miss).
+case_name(other_retract). case_name(other_assert).   case_name(table).
+case_name(interned_hit). case_name(interned_add).    case_name(same_hit).
+case_name(same_miss).    case_name(same_assert).     case_name(retract_other).
+case_name(retract_same). case_name(retract_same_nr). case_name(retract_all).
+case_name(reject).       case_name(throw).           case_name(gc).
+case_name(retract_same_gc). case_name(retract_all_gc).
+
+trie_only(retract_same).    trie_only(retract_same_nr).
+trie_only(retract_all).     trie_only(retract_same_gc).
+trie_only(retract_all_gc).
+
+setup(_Action,Pred,Args) :-
+	retractall(trie_fact(_)), retractall(plain_fact(_)), retractall(other(_)),
+	retractall(action(_,_)), retractall(interned(_)),
+	member(A,Args), fact(Pred,A,F), assert(F),
+	fail.
+setup(Action,Pred,_) :-
+	assert(other(p)), assert(other(q)), assert(other(r)),
+	trie_create(T,[type(prge)]), assert(interned(T)),
+	trie_intern(k(1),T), trie_intern(k(2),T),
+	(tabled(_), fail ; true),
+	assert(action(Action,Pred)).
+
+do_retract(retract,Goal) :- retract(Goal).
+do_retract(retract_nr,Goal) :- retract_nr(Goal).
+
+% The result is the fact retracted, and everything that is left.
+result(Kind,Action,Pred,Args,r(R,Left,Others,Interned,Tabled)) :-
+	setup(Action,Pred,Args),
+	put_attr(X,retract_attv,1),
+	fact(Pred,X,Goal),
+	catch((do_retract(Kind,Goal) -> R = yes(X) ; R = no),from_handler,R = threw),
+	fact(Pred,Y,Any), findall(Y,Any,L0), sort(L0,Left),
+	findall(Y,other(Y),O0), sort(O0,Others),
+	interned(T), findall(Y,trie_interned(k(Y),T),I0), sort(I0,Interned),
+	findall(Y,tabled(Y),T0), sort(T0,Tabled),
+	retractall(action(_,_)).
+
+% retract finds the last fact asserted first in a trie, but the first one
+% in an ordinary predicate, so assert them in opposite orders.
+compare(Kind,Name,Trie,Plain) :-
+	result(Kind,Name,trie_fact,Trie,R1),
+	(trie_only(Name) -> Same = trie_only
+	; result(Kind,Name,plain_fact,Plain,R2),
+	  (R1 == R2 -> Same = same ; Same = different(R2))
+	),
+	writeln(Kind/Name/Trie:R1:Same).
+
+test :-
+	member(Kind,[retract,retract_nr]),
+	case_name(Name),
+	compare(Kind,Name,[a,b],[b,a]),
+	% With one fact, no trie choice point is left to protect its leaf.
+	compare(Kind,Name,[b],[b]),
+	fail.
+test :-
+	member(Name,[nothing,other_hit,same_hit,retract_same_gc,reject]),
+	setup(Name,trie_fact,[g(a),g(b),c]),
+	put_attr(X,retract_attv,1), retractall(trie_fact(g(X))),
+	findall(Y,trie_fact(Y),L0), sort(L0,L), writeln(retractall/Name:L),
+	fail.
+test :-
+	% A retract that was rejected, cut or thrown out of must not go on
+	% protecting its trie.
+	member(Name,[nothing,reject_all,throw,retract_same_gc]),
+	setup(nothing,trie_fact,[]), gc_dynamic(_), xwam_state(3,Before),
+	setup(Name,trie_fact,[a,b]), put_attr(X,retract_attv,1),
+	catch((retract(trie_fact(X)) -> true ; true),from_handler,true),
+	setup(nothing,trie_fact,[]), gc_dynamic(N), xwam_state(3,After),
+	writeln(freed/Name:N), (After =< Before+4096 -> true ; writeln(leak(Before,After))),
+	fail.
+test :- writeln(done).

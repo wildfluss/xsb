@@ -2242,6 +2242,20 @@ static int compare_garbage_leaves(const void *left, const void *right)
   return (a > b) - (a < b);
 }
 
+/* Sort the leaves, remove duplicates, and return how many are left.  Do
+   this before freeing any leaf, since freeing overwrites its header. */
+size_t remove_duplicate_leaves(BTNptr *leaves, size_t count) {
+  size_t unique_count, i;
+  if (!count) return 0;
+  qsort(leaves,count,sizeof(BTNptr),compare_garbage_leaves);
+  unique_count = 1;
+  for (i = 1; i < count; i++) {
+    if (leaves[i] != leaves[unique_count-1])
+      leaves[unique_count++] = leaves[i];
+  }
+  return unique_count;
+}
+
 /*
   This feature does not yet support shared tries or call subsumption.
  */
@@ -2275,12 +2289,7 @@ void reclaim_uninterned_nr(CTXTdeclc Integer rootidx)
     mem_dealloc(l,sizeof(InternGarbageLeaf),TABLE_SPACE);
     l = p;
   }
-  qsort(leaves,count,sizeof(BTNptr),compare_garbage_leaves);
-  unique_count = 1;
-  for (i = 1; i < count; i++) {
-    if (leaves[i] != leaves[unique_count-1])
-      leaves[unique_count++] = leaves[i];
-  }
+  unique_count = remove_duplicate_leaves(leaves, count);
 
   for (i = 0; i < unique_count; i++) {
     leaf = leaves[i];
@@ -5832,6 +5841,41 @@ int hello_world(void) {
 
 //----------------------------------------------------------------------
 
+#ifndef MULTI_THREAD
+/* check_variant/2 may stop at an interior node when trailing arguments
+   are ignored. A matching prefix needs at least one live descendant.
+   Use the existing iterative trie walk so term depth cannot exhaust C
+   stack space. Never follow siblings of the matched prefix itself. */
+static int matches_live_fact(BTNptr root, BTNptr match) {
+  int node_stk_top = 0, freeing_stack_size = 0, found = FALSE;
+  BTNptr *freeing_stack = NULL, node;
+  if (!match) return FALSE;
+  if (IsLeafNode(match)) return !IsDeletedNode(match);
+  if (!asserted_trie_has_garbage(root)) return TRUE;
+  if (!BTN_Child(match)) return FALSE;
+  push_node(BTN_Child(match));
+  while (node_stk_top) {
+    pop_node(node);
+    if (IsHashHeader(node)) {
+      BTHTptr ht = (BTHTptr)node;
+      for (size_t i = 0; i < BTHT_NumBuckets(ht); ++i) {
+        BTNptr bucket = BTHT_BucketArray(ht)[i];
+        if (bucket) push_node(bucket);
+      }
+    } else {
+      if (IsLeafNode(node) && !IsDeletedNode(node)) {
+        found = TRUE;
+        break;
+      }
+      if (BTN_Sibling(node)) push_node(BTN_Sibling(node));
+      if (!IsLeafNode(node) && BTN_Child(node)) push_node(BTN_Child(node));
+    }
+  }
+  mem_dealloc(freeing_stack, freeing_stack_size * sizeof(BTNptr), TABLE_SPACE);
+  return found;
+}
+#endif
+
 int table_inspection_function( CTXTdecl ) {
   switch (ptoc_int(CTXTc 1)) {
 
@@ -6172,7 +6216,11 @@ case CALL_SUBS_SLG_NOT: {
     //    XSB_Deref_with_address(val,addr);
     leaf = variant_trie_lookup(CTXTc Paren, get_arity(psc)-dont_cares, 
 				      clref_val(term)+1, NULL);
+#ifndef MULTI_THREAD
+    return matches_live_fact(Paren, leaf);
+#else
     return (leaf != NULL);
+#endif
   }
 
   case IS_CONDITIONAL_ANSWER: {

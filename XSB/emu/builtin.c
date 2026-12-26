@@ -238,7 +238,6 @@ extern int clean_up_block(CTXTdeclc int);
 
 extern double realtime_count_gl; /* from subp.c */
 
-extern BTNptr trie_asserted_trienode(CPtr clref);
 extern int gc_dynamic(CTXTdecl);
 
 extern int sha1_string(prolog_term, char *);
@@ -3158,10 +3157,7 @@ case WRITE_OUT_PROFILE:
     else
       xsb_exit("Failure of trie_assert/1");
   case TRIE_RETRACT:
-    if (trie_retract(CTXT))
-      return TRUE;
-    else
-      xsb_exit("Failure of trie_retract/1");
+    return trie_retract(CTXT);
 
   case TRIE_RETRACT_SAFE:
     return trie_retract_safe(CTXT);
@@ -3231,17 +3227,25 @@ case WRITE_OUT_PROFILE:
     break;
   }
 
-  case TRIE_ASSERT_HDR_INFO: /* r1: 0 -> r2: +TrieNodeAddr, r3: -RootOfCall
-				r1: 1 -> r2: +Clref, r3: -trieNodeAddr,
-					     fail if Clref not for a trie. */
+  case TRIE_ASSERT_HDR_INFO:
+    /* r1: 0 -> r2: +TrieId, r3: -RootOfCall, fail if the trie is gone
+       r1: 1 -> r2: +Clref, r3: -TrieId, fail if Clref not for a trie.
+       In the MT engine TrieId is the address of the trie's root node. */
     switch (ptoc_int(CTXTc 1)) {
-    case 0:  /* r1: 0 -> r2: +TrieNodeAddr, r3: -RootOfCall */
-      ctop_int(CTXTc 3,(Integer)(((BTNptr)(ptoc_int(CTXTc 2)))->child));
+    case 0: {
+#ifdef MULTI_THREAD
+      BTNptr root = (BTNptr)ptoc_int(CTXTc 2);
+#else
+      BTNptr root = asserted_trie_from_id(ptoc_int(CTXTc 2));
+      if (!root) return FALSE;
+#endif
+      ctop_int(CTXTc 3, (Integer)Child(root));
       break;
+    }
     case 1: {
-      BTNptr trienode = trie_asserted_trienode((CPtr)ptoc_int(CTXTc 2));
-      if (trienode) ctop_int(CTXTc 3, (Integer)trienode);
-      else return FALSE;
+      Integer trie_id = asserted_trie_id((CPtr)ptoc_int(CTXTc 2));
+      if (!trie_id) return FALSE;
+      ctop_int(CTXTc 3, trie_id);
       break;
     }
     }

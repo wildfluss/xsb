@@ -111,6 +111,8 @@ extern void shas_trie_unintern(CTXTdecl);
 extern void trie_dispose_nr(CTXTdecl);
 extern void trie_truncate(CTXTdeclc Integer);
 extern void trie_undispose(CTXTdeclc Integer, BTNptr);
+extern size_t remove_duplicate_leaves(BTNptr *, size_t);
+extern BTNptr TrieNodeFromCP(CPtr);
 extern int interned_trie_cps_check(CTXTdeclc BTNptr);
 
 // extern xsbBool check_table_cut;

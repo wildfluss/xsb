@@ -1,0 +1,105 @@
+:- import xwam_state/2 from machine.
+:- import retract_nr/1 from assert.
+:- import check_variant/1, check_variant/2 from tables.
+:- dynamic pair_fact(_,_).
+:- index(pair_fact/2,trie).
+:- table suspended/1.
+:- dynamic zero/0.
+:- index(zero/0,trie).
+:- dynamic fact(_).
+:- index(fact/1,trie).
+:- dynamic other(_).
+:- index(other/1,trie).
+
+% Selector 3 counts live asserted/interned node and hash storage, not
+% the space reserved in allocator blocks. Compare within this process.
+collected :- gc_dynamic(N), N =:= 0.
+
+test :-
+    collected, xwam_state(3,Empty),
+    % Fail before backtracking into a freed alternative on older engines.
+    assert(fact(test)), once(retract_nr(fact(test))), assert(fact(test)),
+    once(fact(test)), collected, retractall(fact(_)),
+    assert(fact(a)), assert(fact(b)), assert(fact(c)),
+    xwam_state(3,Full),
+    findall(X,enumerate(X,Full),[c,a]),
+    collected, xwam_state(3,Less), Less < Full,
+    collected, xwam_state(3,LessAgain), LessAgain =:= Less,
+    writeln('held alternative and exhaustion passed'),
+
+    % Multiple disposal records for one leaf, with a final revival.
+    churn(100),
+    collected, findall(X,fact(X),[c,a]),
+    once(retract_nr(fact(a))), collected,
+    assert(fact(a)), once(fact(a)),
+    assert(fact(pair(V,V))), once(retract(fact(pair(_,_)))),
+    assert(fact(pair(W,W))), collected, once(fact(pair(A,B))), A == B,
+    retractall(fact(_)), collected,
+    xwam_state(3,After), After =:= Empty,
+    writeln('revival and repeated disposal passed'),
+
+    % A hashed choice must keep the old root alive across replacement.
+    populate(100), xwam_state(3,Hashed),
+    once((fact(_), retractall(fact(_)), assert(fact(new)),
+          gc_dynamic(Held), Held =:= 1, xwam_state(3,Both), Both > Hashed)),
+    collected, findall(X,fact(X),[new]),
+    xwam_state(3,Small), Small < Hashed,
+    retractall(fact(_)), collected,
+    writeln('hashed enumeration and replacement passed'),
+
+    set_xsb_flag(clause_garbage_collection,off),
+    populate(100), retractall(fact(item(_))),
+    \+ fact(_), gc_dynamic(Disabled), Disabled =:= -1,
+    retractall(fact(_)), assert(fact(live)),
+    set_xsb_flag(clause_garbage_collection,on),
+    collected, findall(X,fact(X),[live]),
+    retractall(fact(_)), collected,
+    xwam_state(3,End), End =:= Empty,
+    writeln('disabled collection and whole-root retirement passed'),
+
+    % A retry after replacement must not retract from the new definition,
+    % even if the structure manager recycled the old root address.
+    assert(fact(a)), assert(fact(b)),
+    findall(X,(retract(fact(X)), X \== new, retractall(fact(_)),
+               assert(fact(new)), collected), [b]),
+    findall(X,fact(X),[new]), retractall(fact(_)),
+    assert(zero), once(retract(zero)), \+ zero,
+    assert(zero), collected, zero, retractall(zero), collected,
+    xwam_state(3,Final), Final =:= Empty,
+    writeln('retry after replacement and zero arity passed'),
+
+    assert(pair_fact(x,a)), assert(pair_fact(x,b)), assert(pair_fact(y,c)),
+    once(retract(pair_fact(x,a))), \+ check_variant(pair_fact(x,a)),
+    check_variant(pair_fact(x,_),1),
+    once(retract(pair_fact(x,b))), \+ check_variant(pair_fact(x,_),1),
+    check_variant(pair_fact(y,_),1), collected,
+    \+ check_variant(pair_fact(x,_),1), retractall(pair_fact(_,_)),
+    writeln('variant and prefix visibility passed'),
+
+    % Left recursion suspends a consumer while its trie alternatives
+    % remain on the frozen stack. Each consumer already matched its fact.
+    % New calls after the seed clause must see only a and c.
+    assert(fact(a)), assert(fact(b)), assert(fact(c)),
+    findall(X,suspended(X),Answers), sort(Answers,[a,b,c,seed]),
+    collected, findall(X,fact(X),[c,a]),
+    retractall(fact(_)), collected,
+    writeln('suspended trie choices passed').
+
+suspended(X) :- fact(X), suspended(Y), Y == seed.
+suspended(seed) :- once(retract(fact(b))), gc_dynamic(Held), Held =:= 1.
+
+enumerate(X,Full) :-
+    fact(X),
+    (X == c ->
+        once(retract(fact(b))), \+ fact(b),
+        assert(other(a)), once(retract(other(a))),
+        gc_dynamic(Held), Held =:= 1,
+        retractall(other(_)), xwam_state(3,Now), Now =:= Full
+    ; true).
+
+churn(0) :- !.
+churn(N) :-
+    once(retract(fact(a))), assert(fact(a)), M is N-1, churn(M).
+
+populate(0) :- !.
+populate(N) :- assert(fact(item(N))), M is N-1, populate(M).

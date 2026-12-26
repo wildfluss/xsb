@@ -27,6 +27,11 @@
 extern int trie_assert(CTXTdecl);
 extern int trie_retract(CTXTdecl);
 extern int trie_retract_safe(CTXTdecl);
+extern Integer asserted_trie_id(CPtr);
+#ifndef MULTI_THREAD
+extern BTNptr asserted_trie_from_id(Integer);
+extern int asserted_trie_has_garbage(BTNptr);
+#endif
 
 
 #ifdef MULTI_THREAD

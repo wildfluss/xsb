@@ -18,6 +18,12 @@ options=$2
 #---------------------------------------
 ../gentest.sh "$XEMU $options" load_backsuite "test."
 ../gentest.sh "$XEMU $options" test_storage_reclaim "test."
+case "$($XEMU --noprompt --nobanner --quietload --nofeedback -e "xsb_configuration(engine_mode,M),writeln(M),halt.")" in
+    slg-wam) ../gentest.sh "$XEMU $options" test_assert_trie_gc "test."
+	../gentest.sh "$XEMU $options" test_trie_retract_attv "test." ;;
+    multi-threading) ;;
+    *) echo "retract_tests/test_assert_trie_gc differ!!! unknown engine mode"; exit 1 ;;
+esac
 #---------------------------------------
 ../gentest.sh "$XEMU $options" test_retract_gc "test."
 #---------------------------------------

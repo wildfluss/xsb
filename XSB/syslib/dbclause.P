@@ -44,9 +44,9 @@ db_retract(Head,Body,PredEP,PSC) :-
 %	writeln(db_retract(Head,Body,PredEP,PSC)),
 	goal_cut_trans_a(Body,Tbody,_),
 	db_get_clauses(PredEP,0,Head,0,Clref,Typ,EntryP),
-	chk_if_trie_assert(Clref,Result,TrieNodeAddr),
+	chk_if_trie_assert(Clref,Result,TrieId),
 	(Result == trie
-	 ->	call_trie_retract(Head,Body,Clref,TrieNodeAddr)
+	 ->	call_trie_retract(Head,Body,Clref,TrieId)
 	 ;	db_clause_match(Head,Tbody,EntryP),
 		db_do_retract(Typ,Clref,0,PSC)
 	).
@@ -71,9 +71,9 @@ db_retractall(_,_,_).
 db_retractall_1(Head,PredEP, PSC) :-
 	dynamic_code_function(MARK_CPSTACK_RETRACTALL,CantReclaim,_,_,_),
 	db_get_clauses(PredEP,0,Head,0,Clref,Typ,EntryP),
-	chk_if_trie_assert(Clref,Result,TrieNodeAddr),
+	chk_if_trie_assert(Clref,Result,TrieId),
 	(Result == trie
-	  ->	call_trie_retract(Head,_Body,Clref,TrieNodeAddr)
+	  ->	call_trie_retract(Head,_Body,Clref,TrieId)
 	 ;	db_clause_match(Head,_Tbody,EntryP),
 	        db_do_retractall(Typ,Clref,CantReclaim,PSC)
 	),
@@ -88,9 +88,9 @@ db_retractall_1(_Head, _PredEP, _PSC):-
 db_retract_nr(Head,Body,PredEP,PSC) :-
 	goal_cut_trans_a(Body,Tbody,_),
 	db_get_clauses(PredEP,0,Head,0,Clref,Typ,EntryP),
-	chk_if_trie_assert(Clref,Result,TrieNodeAddr),
+	chk_if_trie_assert(Clref,Result,TrieId),
 	(Result == trie
-	 ->	call_trie_retract_nr(Head,Body,TrieNodeAddr)
+	 ->	call_trie_retract_nr(Head,Body,Clref,TrieId)
 	 ;	db_clause_match(Head,Tbody,EntryP),
 		db_do_retract(Typ,Clref,1,PSC) % 1 -> Don''t reclaim space! *****
 	).
@@ -274,41 +274,62 @@ db_reclaim_space(_,_).
 % Trie Assert related code
 %==================================================
 
-root_is_not_null(NodeAddr) :-
-	trie_assert_hdr_info(0,NodeAddr,Root), Root =\= 0.
+% A TrieId identifies the trie of a trie-indexed predicate, and is never
+% reused.  So if the predicate is retracted or abolished while a retract is
+% still open, backtracking into the retract cannot affect a later trie.
+% (In the MT engine, a TrieId is the address of the trie''s root.)
 
-chk_if_trie_assert(Clref,trie,TrieNodeAddr) :-
-	trie_assert_hdr_info(1,Clref,TrieNodeAddr),
+% Fails if the trie is gone or empty.  May collect garbage in dynamic code.
+root_is_not_null(TrieId) :-
+	trie_assert_hdr_info(0,TrieId,Root), Root =\= 0.
+
+% Is Clref for a trie-indexed predicate?
+chk_if_trie_assert(Clref,trie,TrieId) :-
+	trie_assert_hdr_info(1,Clref,TrieId),
 	!.
 chk_if_trie_assert(_,nottrie,_).
 
 
-call_trie_retract(Head,true,Clref,NodeAddr) :-
+% Each time repeat/0 is backtracked into, look up Head again from the root.
+% This finds the next fact, since the last one is now marked as deleted.
+call_trie_retract(Head,true,Clref,TrieId) :-
 	repeat,
-	(root_is_not_null(NodeAddr),
-	 trie_retract_clref(0), % Make Last Node Save to 0
-	 call_c(Head)
-	 ->	trie_retract_clref(Clref)
-	 ;	!,fail
-	).
-
-trie_retract_clref(_Clref) :- '_$builtin'(TRIE_RETRACT).
-trie_retract_clref_nr(_WhatToDo) :- '_$builtin'(TRIE_RETRACT_SAFE).
-
-% not safe
-% if call(Head) results in Backtracking through
-% program clauses which may call trie code disaster
-% will result.
-
-call_trie_retract_nr(Head,true,NodeAddr) :-
-	%write(call_trie_retract_nr(Head)),write(':'),
-	repeat,
-	(trie_retract_clref(0), % Zero out Last_Nod_Sav
-	 root_is_not_null(NodeAddr),
-	 call_c(Head),
-	 trie_retract_clref_nr(1)
+	(root_is_not_null(TrieId),
+	 match_trie_fact(Head,Leaf,TrieId),
+	 trie_retract_leaf(Clref,Leaf)
 	 ->	true
 	 ;	!,fail
 	).
+
+call_trie_retract_nr(Head,true,Clref,TrieId) :-
+	repeat,
+	(root_is_not_null(TrieId),
+	 match_trie_fact(Head,Leaf,TrieId),
+	 trie_retract_leaf_nr(Clref,Leaf)
+	 ->	true
+	 ;	!,fail
+	).
+
+trie_retract_leaf(_Clref,_Leaf) :- '_$builtin'(TRIE_RETRACT).
+trie_retract_leaf_nr(_Clref,_Leaf) :- '_$builtin'(TRIE_RETRACT_SAFE).
+
+% match_trie_fact(?Head,-Leaf,+TrieId)
+%	Leaf is the trie leaf of a fact that matches Head.  If the match
+%	binds an attributed variable, its handlers run before the fact is
+%	retracted, and may reject the match.  A handler may also use any
+%	trie, which overwrites the engine''s record of the last leaf matched.
+%	So NOTHING may come between call_c/1 and GET_MATCHED_TRIE_LEAF:
+%	dynamic_code_function/5 is inline, so no handler can run before it.
+%
+%	The second clause is there for its choice point, which keeps the
+%	trie, and so Leaf, from being freed until the fact is retracted.
+%	The dynamic code GC recognizes the choice point by its address and
+%	gets TrieId from it, so TrieId must stay the last argument: see
+%	choice_point_trie_root() and init_match_trie_fact() in biassert.c.
+match_trie_fact(Head,Leaf,_TrieId) :-
+	dynamic_code_function(CLEAR_MATCHED_TRIE_LEAF,_,_,_,_),
+	call_c(Head),
+	dynamic_code_function(GET_MATCHED_TRIE_LEAF,Leaf,_,_,_).
+match_trie_fact(_Head,_Leaf,_TrieId) :- fail.
 
 ?- dynamic_code_function(INIT_DBCLAUSE_CGC_BLOCKS,_,_,_,_).

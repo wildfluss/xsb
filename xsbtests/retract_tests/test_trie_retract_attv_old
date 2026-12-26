@@ -1,0 +1,90 @@
+done
+freed / nothing : 0
+freed / reject_all : 0
+freed / retract_same_gc : 0
+freed / throw : 0
+retract / gc / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : same
+retract / gc / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract / interned_add / [a,b] : r(yes(b),[a],[p,q,r],[1,2,3],[1,2]) : same
+retract / interned_add / [b] : r(yes(b),[],[p,q,r],[1,2,3],[1,2]) : same
+retract / interned_hit / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : same
+retract / interned_hit / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract / nothing / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : same
+retract / nothing / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract / other_assert / [a,b] : r(yes(b),[a],[new,p,q,r],[1,2],[1,2]) : same
+retract / other_assert / [b] : r(yes(b),[],[new,p,q,r],[1,2],[1,2]) : same
+retract / other_hit / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : same
+retract / other_hit / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract / other_miss / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : same
+retract / other_miss / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract / other_retract / [a,b] : r(yes(b),[a],[p,r],[1,2],[1,2]) : same
+retract / other_retract / [b] : r(yes(b),[],[p,r],[1,2],[1,2]) : same
+retract / reject / [a,b] : r(yes(a),[b],[p,q,r],[1,2],[1,2]) : same
+retract / reject / [b] : r(no,[b],[p,q,r],[1,2],[1,2]) : same
+retract / retract_all / [a,b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : trie_only
+retract / retract_all / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : trie_only
+retract / retract_all_gc / [a,b] : r(yes(b),[n1,n2],[p,q,r],[1,2],[1,2]) : trie_only
+retract / retract_all_gc / [b] : r(yes(b),[n1,n2],[p,q,r],[1,2],[1,2]) : trie_only
+retract / retract_other / [a,b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract / retract_other / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract / retract_same / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : trie_only
+retract / retract_same / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : trie_only
+retract / retract_same_gc / [a,b] : r(yes(b),[a,n1,n2],[p,q,r],[1,2],[1,2]) : trie_only
+retract / retract_same_gc / [b] : r(yes(b),[n1,n2],[p,q,r],[1,2],[1,2]) : trie_only
+retract / retract_same_nr / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : trie_only
+retract / retract_same_nr / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : trie_only
+retract / same_assert / [a,b] : r(yes(b),[a,new],[p,q,r],[1,2],[1,2]) : same
+retract / same_assert / [b] : r(yes(b),[new],[p,q,r],[1,2],[1,2]) : same
+retract / same_hit / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : same
+retract / same_hit / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract / same_miss / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : same
+retract / same_miss / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract / table / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : same
+retract / table / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract / throw / [a,b] : r(threw,[a,b],[p,q,r],[1,2],[1,2]) : same
+retract / throw / [b] : r(threw,[b],[p,q,r],[1,2],[1,2]) : same
+retract_nr / gc / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : same
+retract_nr / gc / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract_nr / interned_add / [a,b] : r(yes(b),[a],[p,q,r],[1,2,3],[1,2]) : same
+retract_nr / interned_add / [b] : r(yes(b),[],[p,q,r],[1,2,3],[1,2]) : same
+retract_nr / interned_hit / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : same
+retract_nr / interned_hit / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract_nr / nothing / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : same
+retract_nr / nothing / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract_nr / other_assert / [a,b] : r(yes(b),[a],[new,p,q,r],[1,2],[1,2]) : same
+retract_nr / other_assert / [b] : r(yes(b),[],[new,p,q,r],[1,2],[1,2]) : same
+retract_nr / other_hit / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : same
+retract_nr / other_hit / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract_nr / other_miss / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : same
+retract_nr / other_miss / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract_nr / other_retract / [a,b] : r(yes(b),[a],[p,r],[1,2],[1,2]) : same
+retract_nr / other_retract / [b] : r(yes(b),[],[p,r],[1,2],[1,2]) : same
+retract_nr / reject / [a,b] : r(yes(a),[b],[p,q,r],[1,2],[1,2]) : same
+retract_nr / reject / [b] : r(no,[b],[p,q,r],[1,2],[1,2]) : same
+retract_nr / retract_all / [a,b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : trie_only
+retract_nr / retract_all / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : trie_only
+retract_nr / retract_all_gc / [a,b] : r(yes(b),[n1,n2],[p,q,r],[1,2],[1,2]) : trie_only
+retract_nr / retract_all_gc / [b] : r(yes(b),[n1,n2],[p,q,r],[1,2],[1,2]) : trie_only
+retract_nr / retract_other / [a,b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract_nr / retract_other / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract_nr / retract_same / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : trie_only
+retract_nr / retract_same / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : trie_only
+retract_nr / retract_same_gc / [a,b] : r(yes(b),[a,n1,n2],[p,q,r],[1,2],[1,2]) : trie_only
+retract_nr / retract_same_gc / [b] : r(yes(b),[n1,n2],[p,q,r],[1,2],[1,2]) : trie_only
+retract_nr / retract_same_nr / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : trie_only
+retract_nr / retract_same_nr / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : trie_only
+retract_nr / same_assert / [a,b] : r(yes(b),[a,new],[p,q,r],[1,2],[1,2]) : same
+retract_nr / same_assert / [b] : r(yes(b),[new],[p,q,r],[1,2],[1,2]) : same
+retract_nr / same_hit / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : same
+retract_nr / same_hit / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract_nr / same_miss / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : same
+retract_nr / same_miss / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract_nr / table / [a,b] : r(yes(b),[a],[p,q,r],[1,2],[1,2]) : same
+retract_nr / table / [b] : r(yes(b),[],[p,q,r],[1,2],[1,2]) : same
+retract_nr / throw / [a,b] : r(threw,[a,b],[p,q,r],[1,2],[1,2]) : same
+retract_nr / throw / [b] : r(threw,[b],[p,q,r],[1,2],[1,2]) : same
+retractall / nothing : [c]
+retractall / other_hit : [c]
+retractall / reject : [c,g(b)]
+retractall / retract_same_gc : [c]
+retractall / same_hit : [c]

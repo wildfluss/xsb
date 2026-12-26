@@ -76,6 +76,9 @@ PrRef clref_to_prref(ClRef clref);
 CPtr dbclause_cgc_block_gl = NULL;
 CPtr standard_cgc_block_begin_gl = NULL;
 CPtr standard_cgc_block_end_gl = NULL;
+#ifndef MULTI_THREAD
+static CPtr match_trie_fact_gl = NULL;
+#endif
 CPtr call_cleanup_gl = NULL;
 
 /*======================================================================*/
@@ -2358,6 +2361,208 @@ static inline int dyntabled_incomplete(CTXTdeclc Psc psc) {
   else return FALSE;
   }
 
+#ifndef MULTI_THREAD
+/* Garbage collection for trie-indexed dynamic code.
+
+   There is one AssertTrieGCInfo record for each trie.  It holds the
+   trie's retracted leaves until gc_dynamic() can free them.
+
+   trie_id is never reused.  The repeat/0 loop for retract in dbclause.P
+   can outlive a retractall or abolish, so it holds the trie_id rather
+   than the root's address, which a later trie might be given.
+
+   retractall detaches a trie from its predicate.  A detached trie keeps
+   its record and its clref until no choice point refers to the trie. */
+typedef struct AssertTrieGCInfo {
+  struct AssertTrieGCInfo *next;
+  BTNptr root;
+  CPtr clref;                 /* dummy clref that points to root */
+  Integer trie_id;
+  BTNptr *garbage_leaves;     /* retracted, not yet freed; may repeat */
+  size_t num_garbage, garbage_capacity;
+  int in_use;                 /* a choice point refers to this trie */
+  int detached;               /* no longer the trie of its predicate */
+} AssertTrieGCInfo;
+
+static AssertTrieGCInfo *trie_gc_info_list;
+static size_t num_tries_with_garbage;  /* including detached tries */
+static Integer last_trie_id;
+
+/* Return the record of the trie with this root, or NULL.  The record is
+   moved to the front of the list, which callers may rely on. */
+static AssertTrieGCInfo *find_trie_gc_info(BTNptr root) {
+  AssertTrieGCInfo **link = &trie_gc_info_list, *info;
+  while ((info = *link) != NULL) {
+    if (info->root == root) {
+      /* Repeated retractions from one predicate stay constant time. */
+      *link = info->next;
+      info->next = trie_gc_info_list;
+      trie_gc_info_list = info;
+      return info;
+    }
+    link = &info->next;
+  }
+  return NULL;
+}
+
+/* Make the record for a new trie.  Called when the first fact is asserted
+   to a trie-indexed predicate, or the first one after a retractall. */
+static void new_trie_gc_info(BTNptr root, CPtr clref) {
+  if (last_trie_id == XSB_MAXINT) xsb_abort("Too many asserted tries");
+  AssertTrieGCInfo *info = mem_calloc(1, sizeof(*info), ASSERT_SPACE);
+  info->trie_id = ++last_trie_id;
+  info->root = root;
+  info->clref = clref;
+  info->next = trie_gc_info_list;
+  trie_gc_info_list = info;
+}
+
+/* Go up from a node to the root of its trie.  NULL if the node is not in
+   the trie of a trie-indexed predicate. */
+static BTNptr asserted_trie_root(BTNptr node) {
+  if (!node || !IsInAssertTrie(node)) return NULL;
+  while (node && !IsTrieRoot(node)) node = BTN_Parent(node);
+  return node;
+}
+
+/* Does this trie have retracted leaves that are not yet freed?  If not,
+   check_variant can skip looking for them. */
+int asserted_trie_has_garbage(BTNptr root) {
+  if (!num_tries_with_garbage) return FALSE;
+  AssertTrieGCInfo *info = find_trie_gc_info(root);
+  return info && info->num_garbage;
+}
+
+/* Return the root of the trie with this id, or NULL if it was detached or
+   freed.  This is where the GC is triggered for trie-indexed code: each
+   time the number of leaves waiting to be freed is a multiple of 2048.
+   So it must not be called between matching a fact and retracting it. */
+BTNptr asserted_trie_from_id(Integer trie_id) {
+  AssertTrieGCInfo *info = trie_gc_info_list;
+  while (info && info->trie_id != trie_id) info = info->next;
+  if (!info || info->detached) return NULL;
+  if (info->num_garbage && !(info->num_garbage & 0x7ff)) gc_dynamic();
+  return info->root;
+}
+
+/* Mark the leaf that retract matched as deleted, and record it so that
+   gc_dynamic() can free it later.  match_trie_fact/3 in dbclause.P keeps the
+   leaf from being freed after the match, but a handler for an attributed
+   variable may have retracted the fact already.  Then there is nothing
+   left to do and retract succeeds. */
+static void record_retracted_leaf(CPtr clref, BTNptr leaf) {
+  AssertTrieGCInfo *info = find_trie_gc_info(asserted_trie_root(leaf));
+  if (!info || info->clref != clref)
+    xsb_abort("[RETRACT] The fact matched is not in the trie of its predicate");
+  if (info->detached || IsDeletedNode(leaf)) return;
+  if (info->num_garbage == info->garbage_capacity) {
+    size_t capacity = info->garbage_capacity ? 2 * info->garbage_capacity : 8;
+    BTNptr *leaves = mem_alloc(capacity * sizeof(*leaves), ASSERT_SPACE);
+    if (info->garbage_leaves) {
+      memcpy(leaves, info->garbage_leaves, info->num_garbage * sizeof(*leaves));
+      mem_dealloc(info->garbage_leaves, info->garbage_capacity * sizeof(*leaves), ASSERT_SPACE);
+    }
+    info->garbage_leaves = leaves;
+    info->garbage_capacity = capacity;
+  }
+  if (!info->num_garbage) num_tries_with_garbage++;
+  info->garbage_leaves[info->num_garbage++] = leaf;
+  safe_delete_branch(leaf);
+}
+
+/* The root of the asserted trie that a choice point refers to, or NULL.
+
+   A choice point of match_trie_fact/3 refers to the trie whose id is its
+   last argument.  The choice point stack grows down and the arguments are
+   pushed in order before the frame, so the last one is at cp + CP_SIZE.
+
+   Otherwise, only actual trie alternatives point at nodes: hash_handle
+   instead saves a bucket header in the choice point. */
+static BTNptr choice_point_trie_root(CPtr cp, byte op) {
+  if (match_trie_fact_gl && (CPtr)*cp == match_trie_fact_gl) {
+    AssertTrieGCInfo *info = trie_gc_info_list;
+    Cell trie_id = cell(cp + CP_SIZE);
+    XSB_Deref(trie_id);
+    while (info && info->trie_id != oint_val(trie_id)) info = info->next;
+    return info ? info->root : NULL;
+  }
+  if (op == hash_handle ||
+      (op >= trie_no_cp_attv && op <= trie_retry_numcon_succ) ||
+      (op >= trie_no_cp_fail && op <= trie_retry_fail))
+    return asserted_trie_root(TrieNodeFromCP(cp));
+  return NULL;
+}
+
+/* Free the array that lists the retracted leaves, but not the leaves. */
+static void free_garbage_list(AssertTrieGCInfo *info) {
+  if (info->garbage_leaves)
+    mem_dealloc(info->garbage_leaves, info->garbage_capacity * sizeof(BTNptr), ASSERT_SPACE);
+  info->garbage_leaves = NULL;
+  info->garbage_capacity = info->num_garbage = 0;
+}
+
+/* Detach the whole trie from its predicate, so that it can be freed once
+   it has no readers.  Its list of retracted leaves is no longer needed.
+   The trie must not also be put in the DelCF chain. */
+static void detach_asserted_trie(PrRef prref) {
+  CPtr clref = (CPtr)PrRef_FirstClRef(prref);
+  AssertTrieGCInfo *info = find_trie_gc_info((BTNptr)clref[3]);
+  if (!info || info->clref != clref)
+    xsb_abort("Missing GC information for an asserted trie");
+  if (!info->num_garbage) num_tries_with_garbage++;
+  free_garbage_list(info);
+  info->detached = TRUE;
+  PrRef_FirstClRef(prref) = NULL;
+  PrRef_LastClRef(prref) = NULL;
+  PredOpCode(prref) = fail;
+}
+
+/* Free what gc_dynamic() can free in trie-indexed code: all of a detached
+   trie, or only the retracted leaves of a trie that its predicate still has.
+   mark_dynamic() has set in_use for each trie that a choice point refers to.
+   Those are skipped, and wait for a later GC, as are all tries if blocked is
+   true.  Then mark_dynamic() found a choice point that it cannot interpret,
+   and stopped before it had seen the whole stack.  A trie is also skipped if
+   its predicate is tabled and has an incomplete table.
+
+   A leaf on the garbage list may have been asserted again since.  Then it is
+   no longer marked as deleted, and is kept.
+
+   Returns the number of tries that still have something to free. */
+static int sweep_asserted_tries(int blocked) {
+  AssertTrieGCInfo **link = &trie_gc_info_list, *info;
+  Structure_Manager *saved_btn = smBTN, *saved_btht = smBTHT;
+  switch_to_trie_assert;
+  while ((info = *link) != NULL) {
+    int protected = blocked || info->in_use;
+    info->in_use = FALSE;
+    if (!protected && (info->detached || info->num_garbage) &&
+        !dyntabled_incomplete(DecodeTrieFunctor(TN_Symbol(info->root)))) {
+      if (info->detached) {
+        *link = info->next;
+        delete_trie(info->root);
+        mem_dealloc(info->clref - 2, 6 * sizeof(Cell), ASSERT_SPACE);
+        mem_dealloc(info, sizeof(*info), ASSERT_SPACE);
+        num_tries_with_garbage--;
+        continue;
+      }
+      size_t n = remove_duplicate_leaves(info->garbage_leaves, info->num_garbage);
+      for (size_t i = 0; i < n; ++i) {
+        BTNptr leaf = info->garbage_leaves[i];
+        if (IsDeletedNode(leaf))
+          delete_branch(leaf, &Child(info->root), VARIANT_EVAL_METHOD);
+      }
+      free_garbage_list(info);
+      num_tries_with_garbage--;
+    }
+    link = &info->next;
+  }
+  smBTN = saved_btn;
+  smBTHT = saved_btht;
+  return (int)num_tries_with_garbage;
+}
+#endif
+
 /* * * * * * * * * */
 
 /*
@@ -2381,6 +2586,12 @@ int check_cpstack_retractall(CTXTdeclc PrRef prref) {
   while ( cp_top1 < cp_bot1 && !(found_prref_match)) {
     cp_inst = *(byte *)*cp_top1;
     // dynamic clauses now have special try/retry/trust instructions
+#ifndef MULTI_THREAD
+    // jump: the predicate is trie-indexed.  Is its trie being read?
+    if (PredOpCode(prref) == jump &&
+        choice_point_trie_root(cp_top1, cp_inst) == (BTNptr)ClRefWord(PrRef_FirstClRef(prref),3))
+      return TRUE;
+#endif
     if ( is_dynamic_clause_inst(cp_inst) ) {
       clref_ptr = clref_from_try_addr((ClRef)*cp_top1);
       if (prref == clref_to_prref(clref_ptr)) {
@@ -2686,8 +2897,9 @@ void mark_delcf_subchain(CTXTdeclc DelCFptr delcf,ClRef clref) {
    both DelCFs and ClRefs that cannot be GC'd.  
 
    DelCFs are marked in mark_delcf_subchain() and are obtained by the
-   DelCF pointer off of the PrRef.  ClRefs must also be marked
-   directly.  This is done so that determine_if_safe_to_delete() can
+   DelCF pointer off of the PrRef.  Tries of trie-indexed code are
+   marked by setting in_use in their AssertTrieGCInfo.  ClRefs must
+   also be marked directly.  This is done so that determine_if_safe_to_delete() can
    operate properly (see other comments for this predicate).  See
    comments for mark_cpstack_retract()).
  */
@@ -2705,6 +2917,16 @@ int mark_dynamic(CTXTdecl)
 
   while ( cp_top1 < cp_bot1 && !found_match) {
     cp_inst = *(byte *)*cp_top1;
+#ifndef MULTI_THREAD
+    // This choice point may protect a trie of trie-indexed code.
+    if (num_tries_with_garbage) {
+      BTNptr root = choice_point_trie_root(cp_top1, cp_inst);
+      if (root) {
+        AssertTrieGCInfo *info = find_trie_gc_info(root);
+        if (info) info->in_use = TRUE;
+      }
+    }
+#endif
     if ( is_dynamic_clause_inst(cp_inst) ) {
       clref_ptr = clref_from_try_addr((ClRef)*cp_top1);
       mark_clref(clref_ptr);
@@ -2847,10 +3069,16 @@ int gc_dynamic(CTXTdecl)
     unmark_cpstack_retract(CTXT);
   }
 #else 
-    if (!delcf_chain_begin) return 0;
-    if (!mark_dynamic(CTXT)) {
+    if (!delcf_chain_begin && !num_tries_with_garbage) return 0;
+    int blocked = mark_dynamic(CTXT);
+    if (!blocked) {
       SET_TRIE_ALLOCATION_TYPE_SHARED() ;
       ctr = sweep_dynamic(CTXTc &delcf_chain_begin,&smDelCF);
+    }
+    if (num_tries_with_garbage) {
+      // Needed even if blocked, to clear the in_use marks.
+      int remaining = sweep_asserted_tries(blocked);
+      if (!blocked) ctr += remaining;
     }
     unmark_cpstack_retract(CTXT);
 #endif
@@ -3675,6 +3903,16 @@ static void abolish_trie_asserted_stuff(CTXTdeclc PrRef prref) {
    /*** printf("abolish_trie\n"); ***/
    b = (CPtr)prref->FirstClRef;
    pRoot = (BTNptr)*(b + 3);
+#ifndef MULTI_THREAD
+   /* The caller has checked for readers, or is shutting down. */
+   AssertTrieGCInfo *info = find_trie_gc_info(pRoot);
+   if (!info || info->clref != b) xsb_abort("Missing GC information for an asserted trie");
+   trie_gc_info_list = info->next; /* find_trie_gc_info moved it to the front */
+   if (info->num_garbage) num_tries_with_garbage--;
+   free_garbage_list(info);
+   mem_dealloc(info, sizeof(*info), ASSERT_SPACE);
+   PrRef_FirstClRef(prref) = PrRef_LastClRef(prref) = NULL;
+#endif
    select_assert_trie_managers(CTXTc DecodeTrieFunctor(TN_Symbol(pRoot)));
    SYS_MUTEX_LOCK(MUTEX_TRIE);
    delete_trie(CTXTc pRoot);
@@ -3847,6 +4085,10 @@ int gen_retract_all(CTXTdecl/* R1: +PredEP , R2: +PSC */)
     //    fprintf(stderr,"Delaying retractall of prref in use: %s/%d\n",
     //    get_name(psc),get_arity(psc));
 #ifndef MULTI_THREAD
+    if (PredOpCode(prref) == jump) {   /* trie-indexed, and being read */
+      detach_asserted_trie(prref);
+      return TRUE;
+    }
     check_insert_private_delcf_pred(prref,psc);
 #else
     if (!get_shared(psc)) {
@@ -4018,6 +4260,21 @@ void init_dbclause_cgc_blocks(void) { Psc psc; int new;
   dbclause_cgc_block_gl = (CPtr) (get_ep(psc) + ZOOM_FACTOR * 0xa0); 
 }
 
+#ifndef MULTI_THREAD
+/* Find the choice point of match_trie_fact/3 in dbclause.P.  Its code is
+     test_heap 3,2000    try 3,L1    trust 3,L2
+   An older bootstrap copy of dbclause.xwam does not have the predicate. */
+static void init_match_trie_fact(void) {
+  int new;
+  Psc psc = ((Pair)insert("match_trie_fact", 3,
+			  pair_psc(insert_module(0, "dbclause")), &new))->psc_ptr;
+  if (get_type(psc) != T_PRED) return;
+  match_trie_fact_gl = (CPtr)(get_ep(psc) + ZOOM_FACTOR * 0x10);
+  if (cell_opcode(match_trie_fact_gl) != trust || cell_operand3(match_trie_fact_gl) != 3)
+    xsb_exit("Unexpected choice point for dbclause match_trie_fact");
+}
+#endif
+
 void init_standard_cgc_blocks(void) {
   Psc psc;
   int new;
@@ -4082,6 +4339,19 @@ xsbBool dynamic_code_function( CTXTdecl )
 
   case INIT_DBCLAUSE_CGC_BLOCKS:
     init_dbclause_cgc_blocks();
+#ifndef MULTI_THREAD
+    init_match_trie_fact();
+#endif
+    break;
+
+  /* These two are for match_trie_fact/3 in dbclause.P. */
+  case CLEAR_MATCHED_TRIE_LEAF:
+    Last_Nod_Sav = NULL;
+    break;
+
+  case GET_MATCHED_TRIE_LEAF:
+    if (Last_Nod_Sav == NULL) return FALSE;
+    ctop_int(CTXTc 2,(Integer)Last_Nod_Sav);
     break;
 
   case INIT_STANDARD_CGC_BLOCKS:
@@ -4272,10 +4542,18 @@ static inline void print_bytes(CPtr x, int lo, int hi)
 
 /*----------------------------------------------------------------*/
 
-BTNptr trie_asserted_trienode(CPtr clref) {
-      if ((ClRefType(clref) == TRIE_CL) && clref_trie_asserted(clref))
-	return((BTNptr)*(clref + 3));
-      else return NULL;
+/* Return the id of the trie that a clref points to, or 0 if the clref is not
+   for trie-indexed code.  Called for every kind of dynamic code by retract,
+   so the test for other clrefs comes first.  In the MT engine the id is the
+   address of the root. */
+Integer asserted_trie_id(CPtr clref) {
+  if (ClRefType(clref) != TRIE_CL || !clref_trie_asserted(clref)) return 0;
+#ifdef MULTI_THREAD
+  return (Integer)clref[3];
+#else
+  AssertTrieGCInfo *info = find_trie_gc_info((BTNptr)clref[3]);
+  return info && !info->detached ? info->trie_id : 0;
+#endif
 }
 
 /*----------------------------------------------------------------*/
@@ -4328,6 +4606,9 @@ int trie_assert(CTXTdecl)
     Instr(inst_node_ptr) = trie_assert_inst;
 
     *(Trie_Asserted_Clref +3) = (Cell)inst_node_ptr;
+#ifndef MULTI_THREAD
+    new_trie_gc_info(inst_node_ptr, Trie_Asserted_Clref);
+#endif
 
     db_addbuff((byte)(get_arity(psc) + 1),(ClRef)Trie_Asserted_Clref,(PrRef)Prref,1,TRUE,2);
   }
@@ -4367,48 +4648,43 @@ int trie_assert(CTXTdecl)
  */
 /*-----------------------------------------------------------------*/
 
+/* r1: +Clref of the trie, r2: +Leaf of the fact to retract */
 int trie_retract(CTXTdecl)
 {
-  CPtr Clref;
+  CPtr Clref = (CPtr)ptoc_int(CTXTc 1);
+  BTNptr leaf = (BTNptr)ptoc_int(CTXTc 2);
+#ifndef MULTI_THREAD
+  record_retracted_leaf(Clref,leaf);
+#else
   BTNptr inst_node_ptr;
 
-  Clref = (CPtr)ptoc_int(CTXTc 1);
-  if (Clref == NULL) {
-    Last_Nod_Sav = NULL;
-    return TRUE;
-  }
-  else if (Last_Nod_Sav == NULL) {
-    xsb_dbgmsg((LOG_DEBUG,"Last_Nod_Sav is NULL "));
-    return FALSE;
-  }
-  else {
-    inst_node_ptr = (BTNptr)*(Clref +3);
-    xsb_dbgmsg((LOG_DEBUG, " Deleting from Instrn Node %p",  inst_node_ptr ));
-    xsb_dbgmsg((LOG_DEBUG, 
+  inst_node_ptr = (BTNptr)*(Clref +3);
+  xsb_dbgmsg((LOG_DEBUG, " Deleting from Instrn Node %p",  inst_node_ptr ));
+  xsb_dbgmsg((LOG_DEBUG,
 	       " Before: Child of Instrn Node %p", Child(inst_node_ptr)));
-    select_assert_trie_managers(CTXTc DecodeTrieFunctor(TN_Symbol(inst_node_ptr)));
-    SYS_MUTEX_LOCK(MUTEX_TRIE);
-    delete_branch(CTXTc Last_Nod_Sav, &(Child(inst_node_ptr)),VARIANT_EVAL_METHOD);
-    SYS_MUTEX_UNLOCK(MUTEX_TRIE);
-    switch_from_trie_assert;
-    xsb_dbgmsg((LOG_DEBUG,
+  select_assert_trie_managers(CTXTc DecodeTrieFunctor(TN_Symbol(inst_node_ptr)));
+  SYS_MUTEX_LOCK(MUTEX_TRIE);
+  delete_branch(CTXTc leaf, &(Child(inst_node_ptr)),VARIANT_EVAL_METHOD);
+  SYS_MUTEX_UNLOCK(MUTEX_TRIE);
+  switch_from_trie_assert;
+  xsb_dbgmsg((LOG_DEBUG,
 	       " After : Child of Instrn Node %p", Child(inst_node_ptr)));
-    return TRUE;
-  }
+#endif
+  return TRUE;
 }
 
 /*-----------------------------------------------------------------*/
 
-/* Only mark the nodes in the branch as deleted. */
+/* Only mark the nodes in the branch as deleted.  Same registers. */
 
 int trie_retract_safe(CTXTdecl)
 { 
-  if (Last_Nod_Sav == NULL)
-    return FALSE;
-  else {
-    safe_delete_branch(Last_Nod_Sav);
-    return TRUE;
-  }
+#ifndef MULTI_THREAD
+  return trie_retract();
+#else
+  safe_delete_branch((BTNptr)ptoc_int(CTXTc 2));
+  return TRUE;
+#endif
 }
 
 

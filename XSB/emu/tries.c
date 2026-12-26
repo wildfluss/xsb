@@ -2961,7 +2961,10 @@ BTNptr trie_assert_chk_ins(CTXTdeclc CPtr termptr, BTNptr root, int *flagptr)
 
   if (arity == 0) {
     one_btn_chk_ins(flag, ESCAPE_NODE_SYMBOL, CZero, ASSERT_TRIE_TT);
-    Instr(Paren) = trie_proceed;
+#ifndef MULTI_THREAD
+    if (!flag)
+#endif
+      Instr(Paren) = trie_proceed;
   }
 
   /*
@@ -2972,6 +2975,14 @@ BTNptr trie_assert_chk_ins(CTXTdeclc CPtr termptr, BTNptr root, int *flagptr)
     TN_UpgradeInstrTypeToSUCCESS(Paren,tag);
   }
 
+#ifndef MULTI_THREAD
+  /* The fact was retracted but not yet freed, so make it visible again.
+     The GC will skip it, although it is still on the garbage list. */
+  if (flag && IsDeletedNode(Paren)) {
+    undelete_branch(Paren);
+    flag = 0;
+  }
+#endif
   *flagptr = flag;	
   return(Paren);
 }
