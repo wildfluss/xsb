@@ -205,8 +205,11 @@ list of inconsistent and unsupported tabling modes and predicate
 properties.)
 
 If {\tt Options} contains an unsupported set of declarations, a
-permission error will be thrown.  The following is a partial list of
-cases that are inconsistent or unsupported.
+permission error will be thrown.  A permission error is also thrown if a
+predicate to be tabled is trie-indexed (see {\tt index/2} in
+Section~\ref{sec:assert}), regardless of {\tt Options}: a trie-indexed
+predicate consists of facts, and cannot be tabled.  The following is a
+partial list of cases that are inconsistent or unsupported.
 %
 \bi
 \item {\tt Options} contains {\tt dynamic} and or {\tt incremental}.
@@ -311,6 +314,10 @@ form {\tt PredSpec} or {\tt PredSpec} as {\tt Options}.  Then if
 \item {\tt Options} contains a non-supported combination of  elements (as described above)
 \bi
 \item {\tt permission\_error}
+\ei
+\item A predicate in {\tt PredSpec} is trie-indexed
+\bi
+\item {\tt permission\_error(table,'trie-indexed predicate',Pred)}
 \ei
 \item A predicate in {\tt PredSpec} has already been tabled and {\tt
   Options} does not contain {\tt if\_not\_tabled}

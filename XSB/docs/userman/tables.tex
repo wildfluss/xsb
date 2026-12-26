@@ -283,7 +283,8 @@ the tabling declaration.\fillBox
 
 In general, as long as the directive {\tt table/1} is executed before
 asserting (or dynamically loading) the predicates referred to in the
-directive, any dynamic predicate can be tabled.
+directive, any dynamic predicate can be tabled, unless it is trie-indexed
+(see {\tt index/2} in Section~\ref{sec:assert}).
 
 \index{termination}
 \paragraph*{Letting XSB Decide What to Table}

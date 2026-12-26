@@ -206,7 +206,13 @@ reclaim space for that clause.  Safety is ensured when:
 If it is safe to reclaim space for the clause, space is reclaimed
 immediately.  Otherwise the clause is marked so that its space may
 later be reclaimed through garbage collection.  (See {\tt
-  gc\_dynamic/1}).
+  gc\_dynamic/1}).  A clause is also left for garbage collection if the
+choice point stack is so large that checking it for each retracted
+clause would be slow.
+
+Facts of a trie-indexed predicate (see {\tt index/2}) are treated
+differently.  A retracted fact is marked as deleted, and its space is
+always reclaimed later, through garbage collection.
 
 {\bf Error Cases}
 \bi
@@ -357,15 +363,41 @@ more than 1 active thread, {\tt gc\_dynamic/1} will always perform
 garbage collection for that thread's private retracted clauses;
 however in \version{}, it will only perform garbage collection for
 retracted thread-shared clauses if there is a single active thread.
-{\tt N} is the number or shared and/or private frames left to be
+{\tt N} is the number of shared and/or private frames left to be
 collected -- if {\tt N} is unified to 0, then all possible garbage
-collecting has been performed.  {\tt N} is unified to -1 garbage
-collection was not attempted (due to multiple active threads).
+collecting has been performed.  {\tt N} is unified to -1 if garbage
+collection could not be performed, e.g., because there are multiple
+active threads, or because the Prolog flag {\tt
+  clause\_garbage\_collection} is {\tt off}.
 
-By default, {\tt gc\_dynamic/1} is called automatically at the top
-level of the XSB interpreter, when abolishing a predicate, and when
-calling retractall for an ``open'' term containing no variable
-bindings.
+\index{tries!asserted!garbage collection}
+{\tt gc\_dynamic/1} also reclaims the space of facts that have been
+retracted from trie-indexed predicates (see {\tt index/2}).  These facts
+are reclaimed together for each predicate, once no choice point refers
+to the predicate's trie and, if the predicate is incremental, once it
+has no incomplete tables.
+%If a retracted fact is asserted again before
+%its space has been reclaimed, the fact is simply restored.  When {\tt
+%  retractall/1} removes all facts of a trie-indexed predicate while a
+%choice point refers to its trie, the whole trie is reclaimed later in
+%the same way.
+Each trie that still has space to be reclaimed adds 1 to
+{\tt N}, regardless of the number of its retracted facts.  In
+\version{}, trie-indexed predicates are garbage collected only in the
+sequential engine.
+
+By default, garbage collection for dynamic clauses is performed
+automatically:
+\begin{itemize}
+\item at the top level of the XSB interpreter;
+\item when abolishing a predicate, and when calling {\tt retractall/1}
+  for an ``open'' term containing no variable bindings;
+\item after every 2048 clauses asserted, and after every 2048 clauses
+  retracted, counting all predicates that are not trie-indexed; and
+\item for a trie-indexed predicate, when facts are being retracted from it
+  and the number of its retracted facts waiting to be reclaimed is a
+  multiple of 2048.
+\end{itemize}
 
 \comment{
 Now obsolete, what with GC.
@@ -575,6 +607,12 @@ aware.  First, the order of clauses within a trie is arbitrary: using
 {\tt asserta/1} or {\tt assertz} for a predicate currently using trie
 indexing will give the same behavior as using {\tt assert}.  Also, the
 current version of XSB only allows trie indexing for unit clauses.
+
+Since a trie-indexed predicate consists of facts, it cannot also be
+tabled.  Declaring a predicate to be both trie-indexed and tabled causes
+a permission error, whichever declaration comes first.  However, a
+trie-indexed predicate may be declared {\tt incremental} or {\tt opaque}
+by {\tt dynamic/1}, so that incremental tables can depend on it.
 \end{itemize}
 
 If in doubt what indexing is being used for a predicate, a call to
@@ -609,6 +647,11 @@ If in doubt what indexing is being used for a predicate, a call to
   defined to be static 
 \bi
 \item 	{\tt permission\_error(modify,static\_predicate)}
+\ei
+\item {\tt IndexSpec} is {\tt trie} and {\tt PredSpec} represents a
+  predicate that is tabled
+\bi
+\item 	{\tt permission\_error(index,'tabled predicate as a trie',PredSpec)}
 \ei
 \ei
 
@@ -747,6 +790,11 @@ form {\tt PredSpec} or {\tt PredSpec} as {\tt Options}.  Then if
 \item 	A predicate in {\tt PredSpec} has been previously defined to be static or foreign
 \bi
 \item 	{\tt permission\_error(modify,static\_predicate)}
+\ei
+\item {\tt Options} contains {\tt tabled} or {\tt variant}, and a
+  predicate in {\tt PredSpec} is trie-indexed
+\bi
+\item 	{\tt permission\_error(table,'trie-indexed predicate',Pred)}
 \ei
 \item {\tt Options} is a variable or a list containing a variable
 \bi
