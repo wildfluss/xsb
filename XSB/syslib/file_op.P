@@ -270,6 +270,7 @@ table to use. */
 :- mode add_trie_index(?).
 add_trie_index(Spec) :-
 	mpa_to_skel(Spec,Pcall),
+	check_not_tabled(Pcall,Spec),
 	('_$multifile'(Pcall)
 	 -> ('_$multifile_comp'(Comp,Pcall), '_$trie_asserted'(Comp)
 	     ->	true
@@ -279,6 +280,27 @@ add_trie_index(Spec) :-
 	    )
 	 ;  assert_trie_index(Pcall)
 	).
+
+/* Trie-indexed code is for facts, so a trie-indexed predicate cannot be
+   tabled.  add_table/2 makes the opposite check.  The engine also sets
+   the tabled bit of dynamic predicates that are incremental or opaque;
+   these are not tabled, and may be trie-indexed. */
+:- import psc_tabled/2, psc_get_incr/2 from machine.
+:- import permission_error/4 from error_handler.
+check_not_tabled(Pcall,Spec) :-
+	term_psc(Pcall,Psc),
+	psc_tabled(Psc,Tabled),
+	(Tabled =\= 0,
+	 \+ dynamic_incremental(Psc)
+	 ->	permission_error(index,'tabled predicate as a trie',Spec,(index)/2)
+	 ;	true
+	).
+
+dynamic_incremental(Psc) :-
+	psc_type(Psc,Type),
+	Type =:= T_DYNA,
+	psc_get_incr(Psc,Incr),
+	Incr =\= NONINCREMENTAL.
 
 assert_trie_index(Pcall) :-
     ('_$multifile_comp'(Pcall,MPred),

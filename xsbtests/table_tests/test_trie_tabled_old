@@ -1,0 +1,49 @@
+[consult,dyn_table_index]: permission_error(index,tabled predicate as a trie,tt_a_consult / 1)
+[load_dyn,dyn_table_index]: permission_error(index,tabled predicate as a trie,tt_a_load_dyn / 1)
+[consult,dyn_index_table]: permission_error(table,trie-indexed predicate,tt_b_consult / 1)
+[load_dyn,dyn_index_table]: permission_error(table,trie-indexed predicate,tt_b_load_dyn / 1)
+[consult,static_table_index]: permission_error(index,tabled predicate as a trie,tt_c_consult / 1)
+[load_dyn,static_table_index]: permission_error(index,tabled predicate as a trie,tt_c_load_dyn / 1)
+[consult,static_index_table]: permission_error(table,trie-indexed predicate,tt_d_consult / 1)
+[load_dyn,static_index_table]: permission_error(table,trie-indexed predicate,tt_d_load_dyn / 1)
+[consult,table_dyn_index]: permission_error(index,tabled predicate as a trie,tt_e_consult / 1)
+[load_dyn,table_dyn_index]: permission_error(index,tabled predicate as a trie,tt_e_load_dyn / 1)
+[consult,index_table_dyn]: permission_error(table,trie-indexed predicate,tt_f_consult / 1)
+[load_dyn,index_table_dyn]: permission_error(table,trie-indexed predicate,tt_f_load_dyn / 1)
+[consult,index_subsumptive]: permission_error(table,trie-indexed predicate,tt_g_consult / 1)
+[load_dyn,index_subsumptive]: permission_error(table,trie-indexed predicate,tt_g_load_dyn / 1)
+[consult,index_list]: permission_error(table,trie-indexed predicate,tt_h_consult / 1)
+[load_dyn,index_list]: permission_error(table,trie-indexed predicate,tt_h_load_dyn / 1)
+[consult,index3]: permission_error(index,tabled predicate as a trie,tt_i_consult / 1)
+[load_dyn,index3]: permission_error(index,tabled predicate as a trie,tt_i_load_dyn / 1)
+[consult,only_table]: ok
+answers([1,2])
+[load_dyn,only_table]: ok
+answers([1,2])
+[consult,only_index]: ok
+answers([1,2])
+[load_dyn,only_index]: ok
+answers([1,2])
+[consult,table_other_index]: ok
+answers([1,2])
+[load_dyn,table_other_index]: ok
+answers([1,2])
+[consult,incremental_index]: ok
+answers([1,2])
+[consult,index_opaque]: ok
+answers([1,2])
+[consult,multi_index_table]: permission_error(table,trie-indexed predicate,tt_m_consult / 1)
+[consult,multi_table_index]: permission_error(index,tabled predicate as a trie,tt_n_consult / 1)
+[goals,table_index]: permission_error(index,tabled predicate as a trie,tt_o / 1)
+[goals,index_table]: permission_error(table,trie-indexed predicate,tt_p / 1)
+[goals,index_subsumptive]: permission_error(table,trie-indexed predicate,tt_q / 1)
+[goals,index_dynamic_tabled]: permission_error(table,trie-indexed predicate,tt_r / 1)
+[goals,table_trie_dynamic]: permission_error(index,tabled predicate as a trie,tt_s / 1)
+[goals,index_changed_then_table]: ok
+[goals,index_twice]: ok
+[same_name,table_first]: ok
+[same_name,index_first]: ok
+[[1],[2],[1],[2]]
+[recover,wrong]: permission_error(table,trie-indexed predicate,tt_fix / 1)
+[recover,corrected]: ok
+[1]

@@ -1,0 +1,148 @@
+/* A trie-indexed predicate holds facts, and cannot be tabled.  Check that
+   declaring a predicate both ways raises a permission error, in either
+   order, when the file is compiled, when it is loaded by load_dyn/1, and
+   when the declarations are called as goals.  Correct uses must still
+   work, including uses for two predicates of the same name in different
+   modules. */
+
+:- import load_dyn/1 from consult.
+:- import retractall/1 from assert.
+:- import concat_atom/2 from string.
+:- import (use_subsumptive_tabling)/1, trie_dynamic/1 from tables.
+:- import member/2 from basics.
+:- import rm/1 from shell.
+
+test :-
+	declarations(Name,Dirs),
+	member(Loader,[consult,load_dyn]),
+	run_file(Loader,Name,Dirs),
+	fail.
+test :-
+	consult_only(Name,Dirs),
+	run_file(consult,Name,Dirs),
+	fail.
+test :-
+	goal_test(Name,Goals),
+	try(Goals,Result),
+	report([goals,Name],Result),
+	fail.
+test :- same_name, fail.
+test :- recover, fail.
+test.
+
+declarations(dyn_table_index,[dynamic(P),table(P),index(P,trie)]) :- P = '/'(tt_a,1).
+declarations(dyn_index_table,[dynamic(P),index(P,trie),table(P)]) :- P = '/'(tt_b,1).
+declarations(static_table_index,[table(P),index(P,trie)]) :- P = '/'(tt_c,1).
+declarations(static_index_table,[index(P,trie),table(P)]) :- P = '/'(tt_d,1).
+declarations(table_dyn_index,[table(as(P,dyn)),index(P,trie)]) :- P = '/'(tt_e,1).
+declarations(index_table_dyn,[index(P,trie),table(as(P,dyn))]) :- P = '/'(tt_f,1).
+declarations(index_subsumptive,[index(P,trie),table(as(P,subsumptive))]) :- P = '/'(tt_g,1).
+declarations(index_list,[index(P,trie),table((Q,P))]) :- P = '/'(tt_h,1), Q = '/'(tt_h2,1).
+declarations(index3,[table(P),index(P,trie,0)]) :- P = '/'(tt_i,1).
+% correct declarations
+declarations(only_table,[table(P)]) :- P = '/'(tt_j,1).
+declarations(only_index,[dynamic(P),index(P,trie)]) :- P = '/'(tt_k,1).
+declarations(table_other_index,[table(as(P,dyn)),index(P,1)]) :- P = '/'(tt_l,1).
+
+consult_only(incremental_index,[dynamic(as(P,incremental)),index(P,trie)]) :- P = '/'(tt_v,1).
+consult_only(index_opaque,[index(P,trie),dynamic(as(P,opaque))]) :- P = '/'(tt_w,1).
+consult_only(multi_index_table,[multifile(P),dynamic(P),index(P,trie),table(P)]) :-
+	P = '/'(tt_m,1).
+consult_only(multi_table_index,[multifile(P),dynamic(P),table(P),index(P,trie)]) :-
+	P = '/'(tt_n,1).
+
+goal_test(table_index,(dynamic(P),table(P),index(P,trie))) :- P = '/'(tt_o,1).
+goal_test(index_table,(dynamic(P),index(P,trie),table(P))) :- P = '/'(tt_p,1).
+goal_test(index_subsumptive,(dynamic(P),index(P,trie),use_subsumptive_tabling(P))) :-
+	P = '/'(tt_q,1).
+goal_test(index_dynamic_tabled,(dynamic(P),index(P,trie),dynamic(as(P,tabled)))) :-
+	P = '/'(tt_r,1).
+goal_test(table_trie_dynamic,(dynamic(P),table(P),trie_dynamic(P))) :- P = '/'(tt_s,1).
+goal_test(index_changed_then_table,(dynamic(P),index(P,trie),index(P,1),table(P))) :-
+	P = '/'(tt_t,1).
+goal_test(index_twice,(dynamic(P),index(P,trie),index(P,trie))) :- P = '/'(tt_u,1).
+
+/* Each loader gets its own predicate, so that they don't interfere. */
+run_file(Loader,Name,Dirs) :-
+	concat_atom([tt_,Loader,'_',Name],Base),
+	pred_of(Dirs,Pred),
+	concat_atom([Pred,'_',Loader],NewPred),
+	rename(Dirs,Pred,NewPred,NewDirs),
+	Fact1 =.. [NewPred,1], Fact2 =.. [NewPred,2],
+	write_file(Base,NewDirs,[Fact1,Fact2]),
+	Goal =.. [Loader,Base],
+	try(Goal,Result),
+	report([Loader,Name],Result),
+	(Result == ok
+	 ->	Call =.. [NewPred,X],
+		findall(X,Call,L), sort(L,SL), writeln(answers(SL))
+	 ;	true
+	),
+	remove_file(Base).
+
+pred_of([D|_],P) :- arg(1,D,A), (A = as(S,_) -> true ; A = S), S = '/'(P,_).
+
+rename(T,Old,New,T1) :-
+	(T == Old
+	 ->	T1 = New
+	 ; atomic(T)
+	 ->	T1 = T
+	 ;	T =.. [F|As], rename_args(As,Old,New,As1), T1 =.. [F|As1]
+	).
+rename_args([],_,_,[]).
+rename_args([A|As],Old,New,[A1|As1]) :-
+	rename(A,Old,New,A1), rename_args(As,Old,New,As1).
+
+write_file(Base,Dirs,Clauses) :-
+	concat_atom([Base,'.P'],File),
+	open(File,write,S),
+	(member(D,Dirs), write(S,':- '), writeq(S,D), write(S,'.'), nl(S), fail ; true),
+	(member(C,Clauses), writeq(S,C), write(S,'.'), nl(S), fail ; true),
+	close(S).
+
+remove_file(Base) :-
+	(member(Ext,['.P','.xwam']), concat_atom([Base,Ext],F),
+	 (file_exists(F) -> rm(F) ; true), fail
+	 ; true
+	).
+
+try(Goal,Result) :-
+	catch((call(Goal) -> Result = ok ; Result = failed),Error,true),
+	(var(Error) -> true ; short(Error,Result)).
+
+short(error(permission_error(Op,Type,Culprit),_,_),Result) :- !,
+	(Culprit = '/'(P,A) -> true ; functor(Culprit,P,A)),
+	Result = permission_error(Op,Type,'/'(P,A)).
+short(error(permission_error(Op,Type,Culprit),_),Result) :- !,
+	short(error(permission_error(Op,Type,Culprit),_,_),Result).
+short(Error,Error).
+
+report(What,Result) :- write(What), write(': '), writeln(Result).
+
+/* tt_same/1 in usermod is tabled; the module's own tt_same/1 is
+   trie-indexed.  Then the reverse. */
+same_name :-
+	write_file(tt_tab,[table('/'(tt_same,1))],[tt_same(1)]),
+	write_file(tt_mod,[export('/'(tt_q1,1)),dynamic('/'(tt_same,1)),index('/'(tt_same,1),trie)],
+		   [tt_same(2),(tt_q1(X):-tt_same(X))]),
+	write_file(tt_tab2,[table(as('/'(tt_same2,1),dyn))],[tt_same2(1)]),
+	write_file(tt_mod2,[export('/'(tt_q2,1)),dynamic('/'(tt_same2,1)),index('/'(tt_same2,1),trie)],
+		   [tt_same2(2),(tt_q2(Y):-tt_same2(Y))]),
+	try((consult(tt_tab),consult(tt_mod)),R1),
+	report([same_name,table_first],R1),
+	try((consult(tt_mod2),consult(tt_tab2)),R2),
+	report([same_name,index_first],R2),
+	findall(A,tt_same(A),L1), findall(B,tt_mod:tt_q1(B),L2),
+	findall(C,tt_same2(C),L3), findall(D,tt_mod2:tt_q2(D),L4),
+	writeln([L1,L2,L3,L4]),
+	(member(F,[tt_tab,tt_mod,tt_tab2,tt_mod2]), remove_file(F), fail ; true).
+
+/* A file that failed to compile can be corrected and consulted again. */
+recover :-
+	P = '/'(tt_fix,1),
+	write_file(tt_recover,[index(P,trie),table(P)],[tt_fix(1)]),
+	try(consult(tt_recover),R1), report([recover,wrong],R1),
+	write_file(tt_recover,[table(P)],[tt_fix(1)]),
+	try(consult(tt_recover),R2), report([recover,corrected],R2),
+	findall(X,tt_fix(X),L), writeln(L),
+	remove_file(tt_recover).

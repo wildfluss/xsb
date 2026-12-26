@@ -1185,6 +1185,7 @@ set_eval_method_for_comma(PredSpec,EvalMethod) :-
  */
 set_tabled_eval_for_pred(PredSpec,Method) :-
 	( PredSpec = P/N -> functor(Term,P,N); Term = PredSpec ),
+	check_not_trie_indexed(Term,PredSpec),
 	( set_tabled_eval(Term,Method), fail; true ).
 
 set_tabled_eval(Term,EvalMethod) :-
@@ -1195,6 +1196,7 @@ set_tabled_eval(Term,EvalMethod) :-
 :- mode add_table(?,+).
 add_table(Spec,Error_flag) :-
 	mpa_to_skel(Spec,Call),
+	check_not_trie_indexed(Call,Spec),
 	term_psc(Call,Psc),
 	psc_type(Psc,Type),
 	(Type =:= T_PRED -> /* static and loaded */
@@ -1216,6 +1218,14 @@ add_table(Spec,Error_flag) :-
 					    Spec,(table)/1) )
 		   )
 	). 
+
+/* Trie-indexed code is for facts, so a trie-indexed predicate cannot be
+   tabled.  add_trie_index/1 makes the opposite check. */
+check_not_trie_indexed(Call,Spec) :-
+	('_$trie_asserted'(Call)
+	 ->	permission_error(table,'trie-indexed predicate',Spec,(table)/1)
+	 ;	true
+	).
 
 :- mode retract_table(?).
 retract_table(Spec) :-

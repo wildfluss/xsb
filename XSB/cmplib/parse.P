@@ -677,8 +677,10 @@ transform_directive(index(P/A-I),ModName,SymTab,OutIndex) :- !,
 transform_directive(index(Args),ModName,SymTab,index(TArgs)) :- !,
 	transform_slash_to_skel(Args,ModName,SymTab,TArgs).
 transform_directive(index(Spec,X),ModName,SymTab,index(Skel,X)) :- !,
+	note_trie_index(X,Spec,SymTab),
 	transform_slash_to_skel(Spec,ModName,SymTab,Skel).
 transform_directive(index(Spec,X,Y),ModName,SymTab,index(Skel,X,Y)) :- !,
+	note_trie_index(X,Spec,SymTab),
 	transform_slash_to_skel(Spec,ModName,SymTab,Skel).
 transform_directive(dynamic(as(Args,Options)),ModName,SymTab,dynamic(as(TArgs,Options))) :- !,
 	transform_slash_to_skel(Args,ModName,SymTab,TArgs).
@@ -693,6 +695,30 @@ transform_directive(use_incremental_tabling(Args),_ModName,_SymTab,use_increment
 transform_directive(use_opaque_tabling(Args),_ModName,_SymTab,use_opaque_tabling(TArgs)) :- !,
 	mpa_to_skel_cl(Args,TArgs).
 transform_directive(Directive,_ModName,_SymTab,Directive).
+
+/* A predicate cannot be both trie-indexed and tabled.  The symbol table
+   is used for this check, since the predicate need not be loaded, and an
+   unrelated predicate of the same name may be.  Record the trie index
+   under the declared name, which differs from Skel if it is multifile. */
+:- import permission_error/4 from error_handler.
+note_trie_index(Index,Spec,SymTab) :-
+	(Index == trie
+	 ->	mpa_to_skel(Spec,Skel),
+		functor(Skel,Pred,Arity),
+		sym_insert(Pred,Arity,[trie_indexed],SymTab,Sym),
+		(sym_prop(tabled(_,_),Sym)
+		 ->	permission_error(index,'tabled predicate as a trie',Pred/Arity,(index)/2)
+		 ;	true
+		)
+	 ;	true
+	).
+
+check_not_trie_indexed(Pred,Arity,SymTab) :-
+	sym_insert(Pred,Arity,[],SymTab,Sym),
+	(sym_prop(trie_indexed,Sym)
+	 ->	permission_error(table,'trie-indexed predicate',Pred/Arity,(table)/1)
+	 ;	true
+	).
 
 mpa_to_skel_cl((A1,A2),(T1,T2)) :-
 	nonvar(A1), !,
@@ -870,7 +896,10 @@ parse_directive(index(Ps,Arg,Size), QrList,SymTab,_ModName,_ModStruct) :- !,
 	),
 	check_integer(Size,(index)/3,3),
 	check_ground(Arg,(index)/3,2),
-	index(Ps,Arg,Size), 
+	(Arg == trie		% executed only when the file is loaded
+	 ->	true
+	 ;	index(Ps,Arg,Size)
+	),
 	parse_query(index(Ps,Arg,Size), QrList,SymTab).
 parse_directive(index(Ps,Arg), QrList,SymTab,_ModName,_ModStruct) :- !,
     (Ps = Pname/Arity
@@ -886,7 +915,10 @@ parse_directive(index(Ps,Arg), QrList,SymTab,_ModName,_ModStruct) :- !,
      ;	true
     ),
     check_ground(Arg,(index)/2,2),
-    index(Ps,Arg),
+    (Arg == trie		% executed only when the file is loaded
+     ->	true
+     ;	index(Ps,Arg)
+    ),
     parse_query(index(Ps,Arg), QrList,SymTab).
 parse_directive(local(X), _QrList,SymTab,_ModName,_ModStruct) :- !,
 	parse_comma_list(X, SymTab, [(local)], (local)).
@@ -1209,6 +1241,7 @@ parse_comma_list_table((Pred, Preds), SymTab,Options) :-
 parse_comma_list_table(P/A, SymTab,Options) :- 
 	atom(P), integer(A), 
 	!,
+	check_not_trie_indexed(P,A,SymTab),
 	(comma_member(index(_),Options)
 	 -> true
 	 ;  sym_insert(P, A, [tabled], SymTab, _)
@@ -1218,6 +1251,7 @@ parse_comma_list_table(Spec, SymTab,Options) :-
 	is_most_general_term(Spec),
 	!,
 	functor(Spec,P,A),
+	check_not_trie_indexed(P,A,SymTab),
 	(comma_member(index(_),Options)
 	 -> true
 	 ;  sym_insert(P, A, [tabled], SymTab, _)
@@ -1227,6 +1261,7 @@ parse_comma_list_table(Spec, SymTab,Options) :-
 	is_aggregation_spec(Spec,SymTab),
 	!,
 	functor(Spec,P,A),
+	check_not_trie_indexed(P,A,SymTab),
 	sym_insert(P, A, [aggregation(Spec)], SymTab, _),
  	insert_compiler_based_options(Options,P/A,SymTab).
 parse_comma_list_table(X, _Symtab,_Options) :-

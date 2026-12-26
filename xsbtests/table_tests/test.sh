@@ -45,6 +45,9 @@ rm -f aggregs_test_2.xwam
 #--------------------------------------------------
 ../gentest.sh "$XEMU $options" trdynctest "test."
 #--------------------------------------------------
+    # A predicate cannot be both tabled and trie-indexed.
+../gentest.sh "$XEMU $options" test_trie_tabled "test."
+#--------------------------------------------------
 ../gentest.sh "$XEMU $options" ins "test."
 #--------------------------------------------------
 ../gentest.sh "$XEMU $options" float "test."
