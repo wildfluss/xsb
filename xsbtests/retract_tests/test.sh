@@ -18,7 +18,8 @@ options=$2
 #---------------------------------------
 ../gentest.sh "$XEMU $options" load_backsuite "test."
 ../gentest.sh "$XEMU $options" test_storage_reclaim "test."
-case "$($XEMU --noprompt --nobanner --quietload --nofeedback -e "xsb_configuration(engine_mode,M),writeln(M),halt.")" in
+# On Windows XSB ends lines with a carriage return, which must be removed.
+case "$($XEMU --noprompt --nobanner --quietload --nofeedback -e "xsb_configuration(engine_mode,M),writeln(M),halt." | tr -d '\r')" in
     slg-wam) ../gentest.sh "$XEMU $options" test_assert_trie_gc "test."
 	../gentest.sh "$XEMU $options" test_trie_retract_attv "test." ;;
     multi-threading) ;;

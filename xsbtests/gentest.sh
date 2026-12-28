@@ -15,8 +15,9 @@ echo "Testing $BASEDIR/$FILE"
 
 # Tests that provide an MT reference compare the actual thread ID in errors.
 if [ -f "${FILE}_mt_old" ]; then
+    # On Windows XSB ends lines with a carriage return, which must be removed.
     engine_mode=$($EMU --noprompt --nobanner --quietload --nofeedback \
-        -e "xsb_configuration(engine_mode,Mode),writeln(Mode),halt.")
+        -e "xsb_configuration(engine_mode,Mode),writeln(Mode),halt." | tr -d '\r')
     case "$engine_mode" in
         multi-threading) REFERENCE=${FILE}_mt_old ;;
         slg-wam) ;;
