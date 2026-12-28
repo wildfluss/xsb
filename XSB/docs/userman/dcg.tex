@@ -440,30 +440,9 @@ Y = bar(a)
 yes
 \end{verbatim}
 
-For ordinary source compilation, XSB can select an already loaded expansion
-provider from a source import. When \verb|my_expander| exports
-\verb|term_expansion/3|, each of the following declarations selects it.
-\begin{verbatim}
-:- use_module(library(my_expander)).
-:- use_module(library(my_expander), [term_expansion/3]).
-:- import term_expansion/3 from my_expander.
-\end{verbatim}
-Selective imports also bind the listed predicates as usual. Importing only
-other predicates leaves expansion to the existing hooks. The explicit
-directive \verb|:- use_term_expansion(my_expander).| also selects the provider.
-Selection takes effect for following source terms and occurs once per provider
-in a compilation. The callback receives the input, output and expansion
-context. Selected providers are tried
-in declaration order before the existing \texttt{usermod:term\_expansion/2}
-and DCG fallback.  An optional \texttt{term\_expansion\_cleanup/1} callback
-removes provider state when parsing finishes, including on exceptions.
-The \texttt{term\_exp} module supplies \texttt{expansion\_context/3} and
-\texttt{prolog\_load\_context/2} for target-module, source-file, included-file,
-and session information.  Provider dependencies must be available before use;
-recursive source compilation while a scoped provider is active is rejected.
-See \texttt{XSB/docs/term-expansion-pita-changes.md} for lifecycle details,
-examples, and limitations.  The standalone \texttt{expand\_term/2} predicate
-retains its existing behavior.
+Clauses for {\tt term\_expansion/2} in {\tt usermod} affect every file compiled
+after they are asserted. Section~\ref{sec:term-expansion} describes how a file
+can choose its own expansion instead.
 
 
 
@@ -640,6 +619,199 @@ SICStus Prolog and C-Prolog). The most important of these differences are:
       {\tt true/0} and {\tt '='/2}) get expanded if they are not enclosed in 
       curly brackets.
 \end{enumerate}
+
+\section{Term Expansion for Individual Files} \label{sec:term-expansion}
+\index{term expansion}
+%
+The predicate {\tt term\_expansion/2}, described under {\tt
+  expand\_term/2} above, applies to a whole XSB session: once a clause
+for it is asserted in {\tt usermod}, it affects every file compiled
+afterwards. This approach does not work well when different files need
+different expansions. For example, a PITA program in an application
+must use the PITA transformation, but this transformation should not
+be applied to other files in the application.
+
+To address such situations, a module can define its own expansion(s),
+by exporting {\tt term\_expansion/3}\stdrefindex{term\_expansion/3}.
+Any number of such modules can be loaded at once. Loading such a file
+makes its expansion available, but changes nothing in files that do
+not choose it.
+
+\subsection{Defining and Choosing an Expansion}
+%
+Suppose that {\tt units.P} and {\tt nautical.P} expand the same term
+in different ways:
+%
+\begin{verbatim}
+% units.P
+:- export term_expansion/3.
+term_expansion(miles(X,M),kilometers(X,K),_Context) :- K is M*1.609.
+
+% nautical.P
+:- export term_expansion/3.
+term_expansion(miles(X,M),leagues(X,L),_Context) :- L is M/3.
+\end{verbatim}
+%
+Each of the following files chooses one of them, or neither:
+%
+\begin{verbatim}
+% trips.P
+:- export kilometers/2.
+:- use_term_expansion(units).
+miles(boston,100).
+
+% voyage.P
+:- export leagues/2.
+:- use_term_expansion(nautical).
+miles(lisbon,3000).
+
+% plain.P
+miles(paris,5).
+\end{verbatim}
+%
+The modules that define the expansions must be loaded before the files that use
+them are compiled:
+%
+\begin{verbatim}
+| ?- [units,nautical],[trips,voyage,plain].
+
+yes
+| ?- trips:kilometers(X,Y).
+
+X = boston
+Y = 160.9
+
+yes
+| ?- voyage:leagues(X,Y).
+
+X = lisbon
+Y = 1000.0
+
+yes
+| ?- miles(X,Y).
+
+X = paris
+Y = 5
+\end{verbatim}
+
+A file chooses an expansion with the declaration:
+%
+%:- use_module(library(units)).
+%:- use_module(library(units),[term_expansion/3]).
+%:- import term_expansion/3 from units.
+\begin{verbatim}
+:- use_term_expansion(units).
+\end{verbatim}
+%
+The choice applies to the terms after the declaration, including those in
+included files, and ends with the file.
+%Importing only other predicates from {\tt
+%units} does not choose its expansion.
+
+The first argument of {\tt term\_expansion/3} is the term that was read. The
+second is the term, or list of terms, to compile in its place; the empty list
+removes the term.
+
+\subsection{The Context of an Expansion}
+%
+The third argument of {\tt term\_expansion/3} is the {\em context}, which tells an
+expansion what is being compiled. It is examined with {\tt
+expansion\_context(+Context,?Key,?Value)}\stdrefindex{expansion\_context/3},
+imported from {\tt term\_exp}, whose keys are:
+%
+\begin{description}
+%\item[{\tt session}] An identifier for this compilation of {\tt
+%  source}, including the files it includes. Despite its name, it does
+%  not refer to the XSB session: each compilation has a new identifier.
+\item[{\tt module}] The module being compiled.
+\item[{\tt source}] The file being compiled.
+\item[{\tt file}] The file being read. This is the same as {\tt source},
+  except while an included file is being read.
+\end{description}
+%
+The context is useful to an expansion that must see a whole
+file before it can produce its result. Such an expansion can store
+information as terms are read.
+%, labelled with the {\tt session}
+%identifier so that it is not confused with information from other
+%files.
+Two special terms are also passed to an expansion: {\tt
+  begin\_of\_file}, when it is chosen; and {\tt end\_of\_file}, at the
+end of the file and of each file it includes. When the compiler has
+finished reading the file, even because of an error, it calls {\tt
+  term\_expansion\_cleanup(+Context)}\stdrefindex{term\_expansion\_cleanup/1}
+if the module exports it.
+
+For example, the following expansion adds to a file a list of all of its {\tt
+test/1} facts, along with the name of its module.
+%
+\begin{verbatim}
+% suite.P
+:- export term_expansion/3, term_expansion_cleanup/1.
+:- import expansion_context/3 from term_exp.
+:- import assertz/1, retractall/1 from assert.
+:- import findall/3 from setof.
+:- dynamic seen/1.
+
+term_expansion(Term,Term,_Context) :-
+    functor(Term,test,1), arg(1,Term,Name),
+    assertz(seen(Name)).
+term_expansion(end_of_file,all_tests(Module,Names),Context) :-
+    expansion_context(Context,source,File),
+    expansion_context(Context,file,File),    % not an included file
+    expansion_context(Context,module,Module),
+    findall(Name,seen(Name),Names).
+
+term_expansion_cleanup(_Context) :- retractall(seen(_)).
+\end{verbatim}
+%
+If {\tt list\_tests.P} contains
+%
+\begin{verbatim}
+:- export test/1, all_tests/2.
+:- use_term_expansion(suite).
+test(sort).
+:- include('more_tests.P').
+test(last).
+\end{verbatim}
+%
+and {\tt more\_tests.P} contains {\tt test(append)}, then after {\tt
+[suite],[list\_tests]}
+%
+\begin{verbatim}
+| ?- list_tests:all_tests(Module,Names).
+
+Module = list_tests
+Names = [sort,append,last]
+\end{verbatim}
+
+This example uses {\tt functor/3} and {\tt arg/3} rather than the pattern {\tt
+test(Name)}. In XSB a structure symbol belongs to a module, so once a loaded file
+exports {\tt test/1}, that pattern may no longer match terms read from other files,
+and they are silently left unexpanded. An expansion should use {\tt functor/3}
+whenever files may export the name it looks for. The same is true of {\tt
+term\_expansion/2}.
+
+\subsection{Combining Expansions}
+%
+If a file chooses several expansions, they are tried on each term in
+the order they were chosen, and the first to succeed is used. Its
+result is not expanded again, either by the other expansions or as a
+grammar rule. If none succeeds, the term is expanded by {\tt
+  expand\_term/2} as usual.
+%
+\footnote{Expansions are thus alternatives, and are not applied one
+after another. In particular, PITA takes every clause of a file that
+chooses it, so an expansion chosen after PITA has no effect, while a
+clause expanded by one chosen before PITA is not translated by PITA.}
+
+\subsection{Restrictions}
+%
+The code that performs an expansion cannot itself compile a file; a
+permission error is raised. Changing an expansion does not cause the
+files that use it to be recompiled. Expansions chosen by a file apply
+when it is compiled or consulted, but not when it is loaded with {\tt
+  load\_dyn/1} and similar predicates.
 
 
 

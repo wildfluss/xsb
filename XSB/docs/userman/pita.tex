@@ -156,7 +156,7 @@ which is written in PITA's syntax as:
 \section{Using PITA}
 \subsection{Probabilistic Logic Programming}
 PITA accepts input programs in two formats: \texttt{.cpl} and \texttt{.pl}.
-The file translator can write the internal form to a \texttt{.P} file.
+Both are translated into an internal form.
 In the \texttt{.cpl} format, files consist of a sequence of LPAD clauses.
 In the \texttt{.pl} format, files use the syntax of \texttt{cplint} for SWI-Prolog, see
 \url{http://friguzzi.github.io/cplint/_build/html/index.html}. In the  \texttt{.pl}
@@ -167,28 +167,35 @@ If you want to use inference on LPADs load PITA in XSB with
 ?- [pita].
 \end{verbatim}
 
-Then you have different commands for loading the input file.
+There are several ways to load the input file.
 
-After loading PITA, consult a \texttt{.pl} model directly. Its usual
-library declaration selects the PITA term expander for this compilation.
+A file in the \texttt{.pl} format can be consulted like any other Prolog file, as
+long as PITA has been loaded first. The file must contain the declaration
 \begin{verbatim}
 :- use_module(library(pita)).
 \end{verbatim}
-Keep the \texttt{begin\_lpad}/\texttt{end\_lpad} (or
-\texttt{begin\_plp}/\texttt{end\_plp}) directives that delimit the probabilistic
-program. For example, the supplied coin model can be queried as follows.
+and its probabilistic clauses must be between \texttt{:- begin\_lpad.} and
+\texttt{:- end\_lpad.} (or \texttt{:- begin\_plp.} and \texttt{:- end\_plp.}).
+For example, the file \texttt{coin.pl} in the \texttt{examples} directory can be
+loaded and queried by
 \begin{verbatim}
 ?- ['coin.pl'].
 ?- pita:prob(coin:heads(coin),P).
-P = 0.51.
+P = 0.51
 \end{verbatim}
-XSB compiles the model in memory and can cache it in \texttt{coin.xwam}.
-Existing models can also select PITA with \verb|:- use_term_expansion(pita).|
-A helper module can import just \verb|prob/2| from PITA to query a loaded
-model while compiling its own clauses as ordinary Prolog.
-The package's existing translation commands below remain available.  See
-\texttt{XSB/docs/term-expansion-pita-changes.md} for the scoped expansion
-interface, examples, and current limitations.
+No \texttt{.P} file is written. A Prolog file that only queries PITA programs
+should import the predicates it needs, for example
+\begin{verbatim}
+:- import prob/2 from pita.
+\end{verbatim}
+since \texttt{:- use\_module(library(pita)).} causes the whole file to be translated
+by PITA. If a file translated by PITA loads another file with
+\texttt{:- ensure\_loaded(File).} or \texttt{:- [File].}, that file must already be
+compiled; otherwise a permission error is raised. Files named in \texttt{:- import}
+declarations need not be.
+
+The following commands write the translated program to a \texttt{.P} file and are
+needed for the \texttt{.cpl} format.
 
 If the input file is in the \texttt{.cpl} format, you can translate it into the internal
 representation and load it with
