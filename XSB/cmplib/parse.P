@@ -71,6 +71,11 @@ registered_preprocessor(gpp,make_gpp_command(_,gpp,_,_)) :-
 /* TES: not supporting include when compiling from userin */
 :- mode parse(+,+,+,?).
 parse(Modname, PFile, HFile, Module) :-
+        begin_source_expansion(Modname,PFile,Session),
+        call_cleanup(parse_source(Modname,PFile,HFile,Module),
+                     end_source_expansion(Session)).
+
+parse_source(Modname, PFile, HFile, Module) :-
 	filestack_reset,
 	stat_flag(CURRENT_INPUT,Str),
 	filestack_push(Str),
@@ -105,6 +110,10 @@ set_symbol_hash_table_size(FileSize,module(sym_tab(_,_,HashTab),_,_,_,_)) :-
 	log_ith(0,HashTab,Prime). % store hashtable size in 0th pos.
 
 parse1(Modname, File, Module) :-
+        push_expansion_file(File),
+        call_cleanup(parse_file(Modname,File,Module),pop_expansion_file).
+
+parse_file(Modname, File, Module) :-
 %%%     standard:writeln(calling_parse1)	,
 	open_or_xpp_file(File,XPP_process),
 	(parse_clauses(Modname, Module)
@@ -149,10 +158,11 @@ parse1(Modname, File, Module) :-
 %% If restart is needed, control falls down here, needs_restart is cleared,
 %% and parse1 is restarted. Since xpp_on is now 1, the restart 
 %% process doesn''t repeat itself. -mk
-parse1(Modname, File, Module) :- 
+parse_file(Modname, File, Module) :-
 	%% If we are restarting due to gpp, then reset needs_restart.
 	conget(needs_restart,1), conset(needs_restart, 0),
-	parse1(Modname, File, Module).
+        restart_source_expansion(File),
+	parse_file(Modname, File, Module).
 %%%     standard:writeln(finishing_parse1).
 
 
@@ -536,7 +546,7 @@ parse_clauses(ModName, Module) :-
 	my_read(Clause, VariableList),
 	singleton_check(Clause, VariableList),
 	check_compilable_clause(Clause),
-	expand_term(Clause, Expanded_Clause0),
+	expand_source_term(Clause, Expanded_Clause0),
 	(Expanded_Clause0 = [_|_]
 	 ->	standardize_vars_apart(Expanded_Clause0,Expanded_Clause)
 	 ;	Expanded_Clause = Expanded_Clause0
@@ -752,6 +762,10 @@ transform_slash_to_skel(Spec,ModName,SymTab,Skel) :-
 /*	inserting any symbols to the symbol table (non-backtrackable	*/
 /*	insert).							*/
 /*======================================================================*/
+parse_directive(use_term_expansion(Provider), _QrList,_SymTab,ModName,ModStruct) :- !,
+        select_term_expansion(Provider,Terms0),
+        (Terms0 = [_|_] -> standardize_vars_apart(Terms0,Terms) ; Terms = Terms0),
+        parse_clause(Terms,ModStruct,ModName).
 parse_directive(if(Condition), _QrList,_SymTab,ModName,ModStruct) :- !, 	
         conset(conditional_compile,1),
         (cond_call(Condition) -> 

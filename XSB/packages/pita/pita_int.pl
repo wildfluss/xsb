@@ -1226,27 +1226,83 @@ load_comp(M:File):-
   initialize_pita,
   consult(File).
 
+/* Opt-in compiler adapter.  Keep the batch translation so declarations and
+   support clauses have the same order as with the legacy file translator. */
+:- dynamic pita_source_term/2.
+
+term_expansion(begin_of_file,[],_Context):-!.
+
+term_expansion(end_of_file,Program,Context):-!,
+  term_exp:expansion_context(Context,source,Source),
+  term_exp:expansion_context(Context,file,File),
+  (Source == File ->
+    term_exp:expansion_context(Context,session,Session),
+    term_exp:expansion_context(Context,module,M),
+    findall(T,pita_source_term(Session,T),Terms),
+    append(Terms,[end_of_file],Input),
+    pita_program_terms(M,Input,Program)
+  ;
+    Program=[]
+  ).
+
+term_expansion(Term,[],Context):-
+  \+ pita_reader_directive(Term),
+  term_exp:expansion_context(Context,session,Session),
+  assertz(pita_source_term(Session,Term)).
+
+/* These directives must affect the reader/compiler before the next term. */
+pita_reader_directive((:- include(_))).
+pita_reader_directive((:- op(_,_,_))).
+pita_reader_directive((:- compiler_options(_))).
+pita_reader_directive((:- use_term_expansion(_))).
+
+term_expansion_cleanup(Context):-
+  term_exp:expansion_context(Context,session,Session),
+  retractall(pita_source_term(Session,_)).
+
 parse(FileIn,FileOut):-
   extract_file_name(FileIn,M),
   parse(M,FileIn,FileOut).
   
 parse(M,FileIn,FileOut):-
-  assert(pita_input_mod(M)),
-  assert(prolog_load_context(module,M)),
-  initialize_pita,
-	open(FileIn,read,SI),
-	read_clauses(SI,C),
-	close(SI),
-	process_clauses(C,[],C1),
-  findall(LZ,M:zero_clauses(LZ),L0),
+  open(FileIn,read,SI),
+  call_cleanup(read_clauses(SI,C),close(SI)),
+  pita_program_terms(M,C,Program),
+  open(FileOut,write,SO),
+  call_cleanup(write_clauses(Program,SO),close(SO)).
+
+/* Shared by the file translator and the compiler expansion adapter. */
+pita_program_terms(M,C,Program):-
+  asserta(pita_input_mod(M)),
+  asserta(prolog_load_context(module,M)),
+  call_cleanup(pita_program_terms_1(M,C,Program),pita_translation_cleanup(M)).
+
+pita_translation_cleanup(M):-
+  retract(pita_input_mod(M)),
+  retract(prolog_load_context(module,M)),
   retractall(M:zero_clauses(_)),
+  retractall(M:tabled(_)),
+  retractall(M:pita_on),
+  retractall(M:if_on).
+
+pita_program_terms_1(M,C,Program):-
+  initialize_pita,
+  process_clauses(C,[],C1),
+  findall(LZ,M:zero_clauses(LZ),L0),
   findall(Pred,M:tabled(Pred),LPred),
   compose_export_declarations(LPred,ExportDecls),
-  retractall(M:tabled(_)),
   append(C1,L0,Cl0),
-	open(FileOut,write,SO),
   divide_tab_dyn_dir(Cl0,T,Dyn,Cl),
-  write_clauses([(:- import
+  pita_program_prelude(Prelude),
+  pita_program_state(State),
+  findall(local_pita_setting(P,V),default_setting_pita(P,V),Settings),
+  M:local_pita_setting(tabling_output,TO),
+  (TO=file -> Tables=T
+   ; TO=video -> write_tab_dir(T,user_output), Tables=[]
+   ; Tables=[]),
+  append([Prelude,[ExportDecls],State,Settings,Dyn,Tables,Cl],Program), !.
+
+pita_program_prelude([(:- import
   prob/2, 
   prob/3,
   prob_meta/2, 
@@ -1294,32 +1350,14 @@ parse(M,FileIn,FileOut):-
   ret_strategy/4,
   compute_optimal_strategy_sp/5,
   debug_cudd_var/2
-  from pita)],SO),
-  write_clauses([ExportDecls],SO),
-  write_clauses([(:- dynamic query_rule/4, local_pita_setting/2, rule_n/1, goal_n/1, v/3, av/3,  %rule_by_num/4,
+  from pita)]).
+
+pita_program_state([(:- dynamic query_rule/4, local_pita_setting/2, rule_n/1, goal_n/1, v/3, av/3,  %rule_by_num/4,
     zero_clauses/1, pita_on/0, if_on/0, tabled/1 ),goal_n(0),rule_n(0), 
     (orc(AA,BB,CC):- pita:orc(AA,BB,CC)),
     (msw(AA,BB,CC,DD):- pita:msw(AA,BB,CC,DD)),
     (msw(AA,BB,CC,DD,EE):- pita:msw(AA,BB,CC,DD,EE))
-    ],SO),
-  findall(local_pita_setting(P,V),default_setting_pita(P,V),L),
-  write_clauses(L,SO),
-	write_clauses(Dyn,SO),
-	M:local_pita_setting(tabling_output,TO),
-	(TO=file->
-		write_tab_dir(T,SO)
-	;
-		(TO=video->
-			write_tab_dir(T,user_output)
-	
-		;
-			true
-		)
-	),
-	write_clauses(Cl,SO),
-	close(SO),
-	retractall(pita_input_mod(_)),
-  retractall(prolog_load_context(_,_)).
+    ]).
 
 
 compose_export_declarations(L,(:- export LPred)):-

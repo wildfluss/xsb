@@ -156,7 +156,7 @@ which is written in PITA's syntax as:
 \section{Using PITA}
 \subsection{Probabilistic Logic Programming}
 PITA accepts input programs in two formats: \texttt{.cpl} and \texttt{.pl}.
-In both cases they are translated into an internal form that has extension \texttt{.P}.
+The file translator can write the internal form to a \texttt{.P} file.
 In the \texttt{.cpl} format, files consist of a sequence of LPAD clauses.
 In the \texttt{.pl} format, files use the syntax of \texttt{cplint} for SWI-Prolog, see
 \url{http://friguzzi.github.io/cplint/_build/html/index.html}. In the  \texttt{.pl}
@@ -168,6 +168,27 @@ If you want to use inference on LPADs load PITA in XSB with
 \end{verbatim}
 
 Then you have different commands for loading the input file.
+
+After loading PITA, consult a \texttt{.pl} model directly. Its usual
+library declaration selects the PITA term expander for this compilation.
+\begin{verbatim}
+:- use_module(library(pita)).
+\end{verbatim}
+Keep the \texttt{begin\_lpad}/\texttt{end\_lpad} (or
+\texttt{begin\_plp}/\texttt{end\_plp}) directives that delimit the probabilistic
+program. For example, the supplied coin model can be queried as follows.
+\begin{verbatim}
+?- ['coin.pl'].
+?- pita:prob(coin:heads(coin),P).
+P = 0.51.
+\end{verbatim}
+XSB compiles the model in memory and can cache it in \texttt{coin.xwam}.
+Existing models can also select PITA with \verb|:- use_term_expansion(pita).|
+A helper module can import just \verb|prob/2| from PITA to query a loaded
+model while compiling its own clauses as ordinary Prolog.
+The package's existing translation commands below remain available.  See
+\texttt{XSB/docs/term-expansion-pita-changes.md} for the scoped expansion
+interface, examples, and current limitations.
 
 If the input file is in the \texttt{.cpl} format, you can translate it into the internal
 representation and load it with

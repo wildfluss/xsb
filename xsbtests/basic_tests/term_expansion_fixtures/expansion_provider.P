@@ -1,0 +1,26 @@
+/* A scoped provider used independently of PITA. */
+:- export term_expansion/3, term_expansion_cleanup/1, event/2, reset/0.
+:- import expansion_context/3, prolog_load_context/2 from term_exp.
+:- dynamic event/2.
+reset :- retractall(event(_,_)).
+term_expansion(begin_of_file,[],Context) :- !,
+    expansion_context(Context,session,S), assertz(event(S,begin)).
+term_expansion(Term,[expanded(X),generated(X)],Context) :-
+    functor(Term,source_fact,1), !, arg(1,Term,X),
+    expansion_context(Context,module,M),
+    prolog_load_context(module,M),
+    expansion_context(Context,session,S), assertz(event(S,expanded(X))).
+term_expansion(drop_me,[],_) :- !.
+term_expansion(throw_me,_,_) :- !, throw(expansion_test_exception).
+term_expansion(unbound_me,_,_) :- !.
+term_expansion(improper_me,[bad|tail],_) :- !.
+term_expansion(unbound_item,[okay,_],_) :- !.
+term_expansion(nested_compile,[],_) :- !,
+    compile('term_expansion_fixtures/unscoped').
+term_expansion(end_of_file,Terms,Context) :- !,
+    expansion_context(Context,session,S),
+    expansion_context(Context,source,Source),
+    expansion_context(Context,file,File), assertz(event(S,eof(File))),
+    (Source == File -> Terms=[completed] ; Terms=[]).
+term_expansion_cleanup(Context) :-
+    expansion_context(Context,session,S), assertz(event(S,cleanup)).

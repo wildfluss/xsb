@@ -440,6 +440,31 @@ Y = bar(a)
 yes
 \end{verbatim}
 
+For ordinary source compilation, XSB can select an already loaded expansion
+provider from a source import. When \verb|my_expander| exports
+\verb|term_expansion/3|, each of the following declarations selects it.
+\begin{verbatim}
+:- use_module(library(my_expander)).
+:- use_module(library(my_expander), [term_expansion/3]).
+:- import term_expansion/3 from my_expander.
+\end{verbatim}
+Selective imports also bind the listed predicates as usual. Importing only
+other predicates leaves expansion to the existing hooks. The explicit
+directive \verb|:- use_term_expansion(my_expander).| also selects the provider.
+Selection takes effect for following source terms and occurs once per provider
+in a compilation. The callback receives the input, output and expansion
+context. Selected providers are tried
+in declaration order before the existing \texttt{usermod:term\_expansion/2}
+and DCG fallback.  An optional \texttt{term\_expansion\_cleanup/1} callback
+removes provider state when parsing finishes, including on exceptions.
+The \texttt{term\_exp} module supplies \texttt{expansion\_context/3} and
+\texttt{prolog\_load\_context/2} for target-module, source-file, included-file,
+and session information.  Provider dependencies must be available before use;
+recursive source compilation while a scoped provider is active is rejected.
+See \texttt{XSB/docs/term-expansion-pita-changes.md} for lifecycle details,
+examples, and limitations.  The standalone \texttt{expand\_term/2} predicate
+retains its existing behavior.
+
 
 
 

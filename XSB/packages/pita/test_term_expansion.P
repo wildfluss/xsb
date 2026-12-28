@@ -1,0 +1,148 @@
+/* Direct loading of the existing PITA examples, using the standard test harness.
+   test_term_expansion.sh supplies disposable directories and separate processes. */
+:- import copyIOport/2 from file_io.
+:- import getenv/2 from machine.
+:- import concat_atom/2 from string.
+:- import cwd/1, cd/1 from shell.
+
+expansion_prepare_examples :-
+    pita_test_examples(Examples),
+    getenv('PITA_TEST_SOURCE',Package),
+    expansion_copy_examples(Examples,Package).
+
+expansion_copy_examples([],_).
+expansion_copy_examples([Example|Examples],Package) :-
+    concat_atom([Package,'/examples/',Example,'.pl'],Source),
+    concat_atom(['examples/',Example,'.pl'],Target),
+    expansion_copy_source(Source,Target),
+    expansion_copy_examples(Examples,Package).
+
+expansion_copy_source(Source,Target) :-
+    open(Source,read,Input),
+    call_cleanup((open(Target,write,Output),
+                  call_cleanup(copyIOport(Input,Output),close(Output))),
+                 close(Input)).
+
+/* Run the original run/1 predicate, including its expected-result checks.
+   Record structured answers instead of parsing the harness's printed text. */
+expansion_results(Mode,File) :-
+    pita_test_examples(Examples),
+    open(File,write,Stream),
+    call_cleanup(expansion_example_results(Examples,Mode,Stream),close(Stream)).
+
+expansion_example_results([],_,_).
+expansion_example_results([Example|Examples],Mode,Stream) :-
+    concat_atom(['examples/',Example,'.pl'],Source),
+    (Mode == legacy -> pita:load(Source) ; consult(Source)),
+    findall(Case,test_couple(Example,Case),Cases),
+    expansion_case_results(Cases,Example,Stream),
+    expansion_example_results(Examples,Mode,Stream).
+
+expansion_case_results([],_,_).
+expansion_case_results([Case|Cases],Example,Stream) :-
+    clause(test(Example,Case),run(Body)),
+    run(Body),
+    Body = (Goal,_),
+    copy_term(answer(Example,Case,Goal),Answer),
+    numbervars(Answer,0,_),
+    write_canonical(Stream,Answer), write(Stream,'.'), nl(Stream),
+    expansion_case_results(Cases,Example,Stream).
+
+test :-
+    expansion_compare('legacy/answers','direct/answers',direct),
+    expansion_compare('legacy/answers','direct/cached_answers',cached),
+    cwd(Directory), cd(focused),
+    call_cleanup(expansion_focused,cd(Directory)).
+
+expansion_compare(Reference,Actual,Mode) :-
+    open(Reference,read,Input),
+    call_cleanup((open(Actual,read,Other),
+                  call_cleanup(expansion_compare_answers(Input,Other,0,Count),close(Other))),
+                 close(Input)),
+    writeln(matching_answers(Mode,Count)).
+
+expansion_compare_answers(Input,Other,N,Count) :-
+    read(Input,Expected), read(Other,Actual),
+    (Expected == end_of_file, Actual == end_of_file -> Count=N
+     ; Expected \== end_of_file, Actual \== end_of_file,
+       (expansion_same_answer(Expected,Actual) -> true
+        ; write_canonical(answer_mismatch(Expected,Actual)), nl, fail),
+       N1 is N+1, expansion_compare_answers(Input,Other,N1,Count)).
+
+/* Preserve small rounding differences, but compare the complete query shape.
+   numbervars/3 has already made unbound plotting arguments reproducible. */
+expansion_same_answer(A,B) :-
+    number(A), number(B), !,
+    Difference is abs(A-B),
+    Relative is 1.0e-10 * max(abs(A),abs(B)),
+    (Difference =< 1.0e-12 -> true ; Difference =< Relative).
+expansion_same_answer(A,B) :- atomic(A), !, A == B.
+expansion_same_answer(A,B) :-
+    compound(A), compound(B), functor(A,F,N), functor(B,F,N),
+    expansion_same_args(N,A,B).
+
+expansion_same_args(0,_,_) :- !.
+expansion_same_args(N,A,B) :-
+    arg(N,A,X), arg(N,B,Y), expansion_same_answer(X,Y),
+    N1 is N-1, expansion_same_args(N1,A,B).
+
+expansion_prepare_focus :-
+    expansion_write_source('focused/included.pl',[outcome(a):0.25]),
+    expansion_write_source('focused/with_include.pl',[
+        (:- use_module(library(pita))),(:- begin_lpad),
+        (:- include('included.pl')),(:- end_lpad)]),
+    expansion_write_source('focused/broken.pl',[
+        (:- use_module(library(pita))),(:- begin_lpad),
+        (:- throw(pita_translation_error))]),
+    expansion_write_source('focused/ordinary.P',[
+        (:- export plain/1,coin_probability/1),(:- import prob/2 from pita),
+        plain(ok),(coin_probability(P) :- prob(coin:heads(coin),P))]),
+    expansion_write_source('focused/marker_only.pl',[
+        (:- export marker_fact/1),begin_lpad,end_lpad,(:- begin_lpad),
+        marker_fact(ok),(:- end_lpad)]),
+    expansion_write_source('focused/explicit_model.pl',[
+        (:- use_term_expansion(pita)),(:- begin_lpad),side(a):0.4,(:- end_lpad)]),
+    getenv('PITA_TEST_SOURCE',Package),
+    concat_atom([Package,'/examples/coin.pl'],Coin),
+    expansion_copy_source(Coin,'focused/coin.pl').
+
+expansion_write_source(File,Terms) :-
+    open(File,write,Stream),
+    call_cleanup(expansion_write_terms(Terms,Stream),close(Stream)).
+
+expansion_write_terms([],_).
+expansion_write_terms([Term|Terms],Stream) :-
+    write_canonical(Stream,Term), write(Stream,'.'), nl(Stream),
+    expansion_write_terms(Terms,Stream).
+
+expansion_focused :-
+    [pita], ['coin.pl'],
+    expansion_report(coin_heads,(pita:prob(coin:heads(coin),P),abs(P-0.51)<1.0e-9)),
+    expansion_report(coin_tails,(pita:prob(coin:tails(coin),T),abs(T-0.49)<1.0e-9)),
+    expansion_report(coin_conditional,
+        (pita:prob(coin:heads(coin),biased(coin),C),abs(C-0.6)<1.0e-9)),
+    catch((compile('broken.pl') -> Error=no_error ; Error=compilation_failed),
+          E,Error=E),
+    (Error = error(Kind,_) -> writeln(translation_error(Kind))
+     ; writeln(translation_error(Error))),
+    expansion_report(expansion_context_cleanup,\+ term_exp:prolog_load_context(_,_)),
+    expansion_report(pita_registration_cleanup,\+ usermod:pita_input_mod(_)),
+    expansion_report(pita_context_cleanup,\+ usermod:prolog_load_context(_,_)),
+    ['with_include.pl'],
+    expansion_report(include_probability,
+        (pita:prob(with_include:outcome(a),A),abs(A-0.25)<1.0e-9)),
+    expansion_report(zero_probability,(pita:prob(with_include:outcome(b),Z),Z=:=0.0)),
+    ['ordinary.P'],
+    expansion_report(ordinary_source,ordinary:plain(ok)),
+    expansion_report(runtime_import,
+        (ordinary:coin_probability(R),abs(R-0.51)<1.0e-9,
+         \+ current_predicate(ordinary:rule_n/1))),
+    ['marker_only.pl'],
+    expansion_report(marker_alone,
+        (marker_only:marker_fact(ok),\+ current_predicate(marker_only:rule_n/1))),
+    ['explicit_model.pl'],
+    expansion_report(explicit_provider,
+        (pita:prob(explicit_model:side(a),S),abs(S-0.4)<1.0e-9)).
+
+expansion_report(Name,Goal) :-
+    (call(Goal) -> writeln(passed(Name)) ; writeln(failed(Name))).

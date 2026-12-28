@@ -1,0 +1,4 @@
+
+:- export second/1.
+:- use_module(library(second_provider)).
+source_fact(other).

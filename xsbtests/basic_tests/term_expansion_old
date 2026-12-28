@@ -1,0 +1,45 @@
+passed(before_explicit_selection)
+passed(expanded_root)
+passed(generated_root)
+passed(included_file)
+passed(completion)
+passed(legacy_fallback_with_provider)
+passed(fallback)
+passed(next_provider)
+passed(dcg)
+passed(first_success)
+passed(context_cleanup)
+passed(one_initialization)
+passed(provider_cleanup)
+passed(separate_provider)
+passed(unscoped_source)
+passed(renamed_hook_callable)
+passed(first_compile_with_import)
+passed(imported_hook_callable)
+passed(recompile_without_import)
+passed(no_stale_provider)
+error(broken,expansion_test_exception).
+passed(error_cleanup(broken))
+error(imported_hook,expansion_test_exception).
+passed(error_cleanup(imported_hook))
+error(unbound,instantiation_error).
+passed(error_cleanup(unbound))
+error(improper,type_error(list,[bad|tail])).
+passed(error_cleanup(improper))
+error(unbound_item,instantiation_error).
+passed(error_cleanup(unbound_item))
+error(nested_compile,permission_error(compile,'source during active term expansion')).
+passed(error_cleanup(nested_compile))
+error(included_restart,permission_error(restart,'included source with active term expansion')).
+passed(error_cleanup(included_restart))
+error(unloaded,permission_error(use,'unloaded term expansion provider')).
+passed(error_cleanup(unloaded))
+error(cleanup_error,expansion_cleanup_exception).
+passed(error_cleanup(cleanup_error))
+passed(error_context_cleanup)
+passed(preprocessor_restart)
+passed(restart_completion)
+passed(initialization_output_a)
+passed(initialization_output_b)
+passed(legacy_hook)
+passed(all_providers_cleaned)

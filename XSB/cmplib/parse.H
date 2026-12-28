@@ -46,6 +46,11 @@
 :- export parsing_file_name/1.
 :- export ensure_gensym_num_larger/1.
 
+:- import begin_source_expansion/3, end_source_expansion/1,
+          push_expansion_file/1, pop_expansion_file/0,
+          restart_source_expansion/1, expand_source_term/2,
+          select_term_expansion/2 from term_exp.
+
 :- import
 	retractall/1, retract/1,
 	asserta/1, assertz/1,
@@ -103,7 +108,7 @@
 :- import singleton_check/2 from singlton.
 
 :- import functor/3, seen/0, file_exists/1, '=..'/2, atom/1, integer/1,
-          op/3, (index)/3, (index)/2, real/1, see/1, expand_term/2,
+          op/3, (index)/3, (index)/2, real/1, see/1,
 	  check_table_options/3,
 	  callable/1, goal_cut_trans/3, requires_cut_transforming/1,
 	  arg/3,
@@ -111,7 +116,7 @@
 	  close/1,
 	  call/1, compound/1,
 	  is_most_general_term/1, number/1, atom_codes/2,
-	  seeing/1, (',')/2, catch/3
+          seeing/1, (',')/2, catch/3, call_cleanup/2
    from standard.
 
 :- import file_read/3 from xsb_read.

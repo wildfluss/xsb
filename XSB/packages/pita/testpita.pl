@@ -14,7 +14,15 @@
 :- [pita].
 
 test_pita_xsb:-
-	run_tests([coin,
+  pita_test_examples(Examples),
+  run_tests(Examples).
+
+/* The same queries, loaded through the compiler's scoped expansion API. */
+test_pita_xsb_direct(Directory):-
+  pita_test_examples(Examples),
+  run_direct_tests(Examples,Directory).
+
+pita_test_examples([coin,
 %    coinmsw,
     dice,
     epidemic,
@@ -114,7 +122,16 @@ run_test(E):-
   concat_atom(['examples/',E,'.pl'],FilePl),
 %  concat_atom(['examples/',E,'.P'],FileP),
   pita:load(FilePl),
-%	[FileP],
+  run_example_queries(E).
+
+run_direct_tests([],_Directory).
+run_direct_tests([E|Examples],Directory):-
+  concat_atom([Directory,'/',E,'.pl'],FilePl),
+  consult(FilePl),
+  run_example_queries(E),
+  run_direct_tests(Examples,Directory).
+
+run_example_queries(E):-
   findall(usermod:test(E,T),test_couple(E,T),L),
   maplist(call,L).
 

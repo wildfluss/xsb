@@ -24,7 +24,156 @@
 
 
 
+/* Retained for compatibility with the original module interface. */
 term_expansion(_, _) :- fail.
+
+/* These predicates are thread-private in a multithreaded engine.  A session
+   belongs to one compiler invocation; included files share its providers. */
+:- dynamic expansion_session/3, expansion_file/2, expansion_provider/3.
+
+begin_source_expansion(Module,Source,Session) :-
+        gennum(Session),
+        asserta(expansion_session(Session,Module,Source)).
+
+end_source_expansion(Session) :-
+        (expansion_session(Session,Module,Source)
+         -> findall(Provider,expansion_provider(Session,Provider,_),Providers),
+            Context = expansion_context(Session,Module,Source,Source),
+            cleanup_providers(Providers,Context,Error),
+            retractall(expansion_provider(Session,_,_)),
+            retractall(expansion_file(Session,_)),
+            retractall(expansion_session(Session,_,_)),
+            (Error = exception(E) -> throw(E) ; true)
+         ; true).
+
+cleanup_providers([],_,none).
+cleanup_providers([Provider|Providers],Context,Error) :-
+        catch(cleanup_provider(Provider,Context),E,true),
+        cleanup_providers(Providers,Context,RestError),
+        (var(E) -> Error = RestError ; Error = exception(E)).
+
+cleanup_provider(Provider,Context) :-
+        (current_predicate(Provider:term_expansion_cleanup/1)
+         -> (call(Provider:term_expansion_cleanup(Context)) -> true ; true)
+         ; true).
+
+push_expansion_file(File) :-
+        expansion_session(Session,_,_), !,
+        asserta(expansion_file(Session,File)).
+
+pop_expansion_file :-
+        expansion_session(Session,_,_), !,
+        retract(expansion_file(Session,_)).
+
+/* Restarting the main source starts its expansion over.  An included file
+   cannot restart an active parent's state without provider-specific rollback. */
+restart_source_expansion(File) :-
+        expansion_session(Session,Module,Source), !,
+        (File == Source
+         -> findall(Provider,expansion_provider(Session,Provider,_),Providers),
+            Context = expansion_context(Session,Module,Source,File),
+            cleanup_providers(Providers,Context,Error),
+            retractall(expansion_provider(Session,_,_)),
+            (Error = exception(E) -> throw(E) ; true)
+         ; expansion_provider(Session,_,_)
+         -> permission_error(restart,'included source with active term expansion',
+                             File,'use_term_expansion/1')
+         ; true).
+
+/* A provider must already be loaded.  Loading a previously uncompiled provider
+   here would recursively enter XSB's compiler and overwrite compiler state. */
+select_term_expansion(Provider,Terms) :-
+        check_atom(Provider,'use_term_expansion/1',1),
+        current_expansion_context(Context),
+        Context = expansion_context(Session,_,_,File),
+        (expansion_provider(Session,Provider,_)
+         -> Terms = []
+         ; current_predicate(Provider:term_expansion/3)
+         -> assertz(expansion_provider(Session,Provider,File)),
+            (call(Provider:term_expansion(begin_of_file,Terms0,Context))
+             -> check_expansion_output(Terms0), Terms = Terms0
+             ; Terms = [])
+         ; permission_error(use,'unloaded term expansion provider',Provider,
+                            'use_term_expansion/1')).
+
+/* Check before compile_internal/6 resets options and the current source. */
+check_expansion_reentry :-
+        (expansion_session(Session,_,Source), expansion_provider(Session,_,_)
+         -> permission_error(compile,'source during active term expansion',
+                             Source,'compile/[1,2]')
+         ; true).
+
+/* Providers are ordered alternatives.  The first success replaces the source
+   item; failed providers fall through to the legacy user hook and then DCGs.
+   Generated items are parsed directly, rather than expanded recursively. */
+expand_source_term((:- use_term_expansion(Provider)),
+                   (:- use_term_expansion(Provider))) :- !.
+/* Resolve source imports before offering the directive to an active provider.
+   A selective import also goes through the parser's normal symbol handling. */
+expand_source_term((:- use_module(library(Provider))),
+                   (:- use_term_expansion(Provider))) :-
+        exports_expansion_hook(Provider), !.
+expand_source_term((:- Import),[(:- Import),(:- use_term_expansion(Provider))]) :-
+        imports_expansion_hook(Import,Provider),
+        exports_expansion_hook(Provider), !.
+expand_source_term(Term,Expanded) :-
+        current_expansion_context(Context),
+        Context = expansion_context(Session,_,_,_),
+        expansion_provider(Session,Provider,_),
+        call(Provider:term_expansion(Term,Expanded,Context)), !,
+        check_expansion_output(Expanded).
+expand_source_term(Term,Expanded) :-
+        expand_term(Term,Expanded).
+
+exports_expansion_hook(Provider) :-
+        atom(Provider),
+        current_predicate(Provider:term_expansion/3),
+        predicate_property(Provider:term_expansion(_,_,_),exported).
+
+imports_expansion_hook(use_module(Module,Imports),Provider) :-
+        is_list(Imports), member(Spec,Imports), expansion_hook_spec(Spec),
+        (Module = library(Provider) -> true ; Provider = Module).
+imports_expansion_hook(import(from(Imports,Provider)),Provider) :-
+        comma_imports_expansion_hook(Imports).
+imports_expansion_hook(import(as(from(Spec,Provider),Alias)),Provider) :-
+        Spec == term_expansion/3, Alias == Spec.
+
+comma_imports_expansion_hook(Imports) :-
+        nonvar(Imports),
+        (Imports = (Left,Right)
+         -> (comma_imports_expansion_hook(Left) ; comma_imports_expansion_hook(Right))
+         ; expansion_hook_spec(Imports)).
+
+/* XSB accepts predicate indicators and most-general callable skeletons. */
+expansion_hook_spec(Spec) :- Spec == term_expansion/3, !.
+expansion_hook_spec(Spec) :-
+        nonvar(Spec), functor(Spec,term_expansion,3), is_most_general_term(Spec).
+
+check_expansion_output(Term) :-
+        (var(Term)
+         -> instantiation_error('term_expansion/3',2,'unbound expansion output')
+         ; Term = [Head|Tail]
+         -> (is_list(Term)
+             -> check_expansion_output(Head), check_expansion_list(Tail)
+             ; type_error(list,Term,'term_expansion/3',2))
+         ; true).
+
+check_expansion_list([]).
+check_expansion_list([Head|Tail]) :-
+        check_expansion_output(Head), check_expansion_list(Tail).
+
+current_expansion_context(expansion_context(Session,Module,Source,File)) :-
+        expansion_session(Session,Module,Source), !,
+        (expansion_file(Session,Current) -> File = Current ; File = Source).
+
+prolog_load_context(Key,Value) :-
+        current_expansion_context(Context),
+        expansion_context(Context,Key,Value).
+
+expansion_context(expansion_context(Session,_,_,_),session,Session).
+expansion_context(expansion_context(_,Module,_,_),module,Module).
+expansion_context(expansion_context(_,_,Source,_),source,Source).
+expansion_context(expansion_context(_,_,_,File),file,File).
 
 
 /* ----------------- end of file term_expansion.P --------------------- */
