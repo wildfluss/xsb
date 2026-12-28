@@ -19,16 +19,16 @@ all functionality of ISO-Prolog, XSB includes the following features:
 \item Constraint handling for tabled programs based on an engine-level
   implementation of annotated variables and various constraint
   packages, including {\tt clpqr} for handling real constraints, and
-  {\tt bounds} a simple finite domain constraint library.
+  {\tt bounds}, a simple finite domain constraint library.
 %
   \item A package for Constraint Handling Rules \cite{Fruh} which can be
     used to implement user-written constraint libraries.
 % 
 \item A variety of indexing techniques for asserted code 
   including variable-depth indexing on several alternate arguments,
-  fixed-depth indexing on combined arguments, trie-indexing.
+  fixed-depth indexing on combined arguments, and trie-indexing.
 %
-\item A set of mature packages, to extend XSB to evaluate
+\item A set of mature packages to extend XSB to evaluate
   F-logic~\cite{KLW95} through the {\em FLORA-2} package (distributed
   separately from XSB), to model check concurrent systems through the
   {\em XMC} system, to manage ontologies through the {\em Cold Dead
@@ -36,13 +36,13 @@ all functionality of ISO-Prolog, XSB includes the following features:
     xsbdoc} package, and to support answer set programming through the
   {\tt XASP} package among other features.
 %
-\item A number of interfaces to other software systems, such a C, Java,
-  Perl, ODBC, SModels \cite{NiSi97}, and Oracle.
+\item A number of interfaces to other software systems, such as C, Java,
+  Perl, ODBC, Smodels \cite{NiSi97}, and Oracle.
 %
 \item Fast loading of large files by the {\tt load\_dync} (or {\tt load\_dynca})
   predicate, and by other means.
 %
-\item A compiled HiLog implementation;
+\item A compiled HiLog implementation.
 %
 \item Backtrackable updates through XSB's {\tt storage} module that
   support the semantics of transaction logic \cite{BoKi94}.
@@ -52,18 +52,18 @@ all functionality of ISO-Prolog, XSB includes the following features:
 %
 \item A novel transformation technique called {\em unification
 factoring} that can improve program speed and indexing for compiled
-code; 
+code. 
 %
 \item Macro substitution for Prolog files via the {\tt xpp}
   preprocessor (included with the XSB distribution).
 %
 \item Preprocessors and Interpreters so that XSB can be used to evaluate
   programs that are based on advanced formalisms, such as extended logic
-  programs (according to the Well-Founded Semantics \cite{ADP94});
-  Generalized Annotated Programs \cite{KiSu92}.
+  programs (according to the Well-Founded Semantics \cite{ADP94})
+  and Generalized Annotated Programs \cite{KiSu92}.
 %
 \item Source code availability for portability and extensibility under
-  the GNU General Public Library License.
+  the GNU Library General Public License.
 \end{itemize}
  
 Though XSB can be used as a Prolog system,
@@ -100,7 +100,7 @@ ancestor(X,Y) :- parent(X,Y).
 will terminate in XSB, since {\tt ancestor/2} is compiled as a tabled
 predicate; Prolog systems, however, would go into an infinite loop.
 The user can declare that SLG resolution is to be used for a predicate
-by using {\tt table} declarations, as here.  Alternately, an {\tt
+by using {\tt table} declarations, as here.  Alternatively, an {\tt
 auto\_table} compiler directive can be used to direct the system to
 invoke a simple static analysis to decide what predicates to table
 (see Section~\ref{tabling_directives}).  This power to solve recursive
@@ -135,10 +135,10 @@ person(mayor).
 Logically speaking, the meaning of this program should be that the
 barber shaves 
 the mayor, but the case of the barber is trickier.  If we conclude
-that the barber does not shave himself our meaning does not reflect the 
+that the barber does not shave himself, our meaning does not reflect the 
 first rule in the program.  If we conclude that the barber does shave
 himself, we have reached that conclusion using information beyond what 
-is provided in the program.  The well-founded semantics, does not
+is provided in the program.  The well-founded semantics does not
 treat {\tt shaves(barber,barber)} as either true or false, but as {\em
 undefined}. 
 Prolog, of course, would enter an infinite loop.  XSB's treatment of
@@ -161,7 +161,7 @@ negation is discussed further in Chapter \ref{chap:TablingOverview}.
 \index{Constraint Handling Rules}
 %
 XSB supports logic-based constraint handling at a low level through
-attributed variables and associated packages (e.g. {\tt setarg/3}).  In
+attributed variables and associated predicates (e.g. {\tt setarg/3}).  In
 addition, constraints may be handled through Constraint Handling
 Rules.  Constraint logic programs that use attributed variables may be
 tabled; those that use Constraint Handling Rules may be efficiently
@@ -169,7 +169,7 @@ tabled if the {\tt CHRd} package is used.  Constraint programming in
 XSB is mainly covered in Volume 2.
 
 \index{indexing!star}
-\paragraph{Indexing Methods} Data oriented applications may
+\paragraph{Indexing Methods} Data-oriented applications may
 require indices other than Prolog's first argument indexing.  XSB
 offers a variety of indexing techniques for asserted code.  Clauses
 can be indexed on a group of arguments or on alternative arguments.
@@ -186,9 +186,9 @@ both kinds of indexing can be combined via {\em star-indexing}.
 Star-indexing indicates that up to the first 5 fields in an argument
 will be used for indexing (the ordering of the fields is via a
 depth-first traversal).  For instance, {\tt index(p/4,[*(4),3,2+1])}
-acts as above, but looks within 4th argument of {\tt p/4} before
+acts as above, but looks within the 4th argument of {\tt p/4} before
 examining the outer functor of argument 3 (and finally examining the
-outer functors of arguments 2 and 1 together.  Using such indexing, XSB
+outer functors of arguments 2 and 1 together).  Using such indexing, XSB
 routinely performs efficiently intensive analyses of in-memory
 knowledge bases with millions of highly structured facts.  Indexing
 techniques for asserted code are covered in Section \ref{sec:assert}.
@@ -196,7 +196,7 @@ techniques for asserted code are covered in Section \ref{sec:assert}.
 \index{InterProlog} \index{ODBC Interface}
 \paragraph{Interfaces} A number of interfaces are available to link XSB
 to other systems.  In UNIX systems XSB can be directly linked into C
-programs; in Windows-based system XSB can be linked into C programs
+programs; in Windows-based systems XSB can be linked into C programs
 through a DLL interface.  On either class of operating system, C
 functions can be made callable from XSB either directly within a
 process, or using a socket library.  XSB can also inter-communicate
@@ -210,7 +210,7 @@ flat files.  These interfaces are all described in Volume 2 of this
 manual.
 
 \paragraph{Fast Loading of Code}  A further goal of XSB is to provide
-in implementation engine for both logic programming and for
+an implementation engine for both logic programming and for
 data-oriented applications such as in-memory deductive database
 queries and data mining \cite{SaSw94}.  One prerequisite for this
 functionality is the ability to load a large amount of data very
@@ -220,7 +220,7 @@ code is faster in XSB than in any other Prolog system of which we are
 aware, even when some of the sophisticated indexing mechanisms
 described above are employed.  At the same time, because asserted code
 is compiled into SLG-WAM code, the speed of executing asserted code in
-XSB is faster than that of many other Prologs as well.  We note
+XSB is faster than that of many other Prologs as well.  We note,
 however, that XSB does not follow the ISO-semantics of
 assert~\cite{LiOk87}.
 
@@ -245,7 +245,7 @@ terms, converting them to or from internal format as
 necessary (see Section~\ref{HiLog2Prolog}).  Special meta-logical
 standard predicates (see Section~\ref{MetaLogical}) are also provided
 for inspection and handling of HiLog terms.  Unlike earlier versions
-of XSB (prior to version 1.3.1) the current version automatically
+of XSB (prior to version 1.3.1), the current version automatically
 provides {\em full compilation of HiLog predicates}.  As a result,
 most uses of HiLog execute at essentially the speed of compiled
 Prolog.  For more information about the compilation scheme for HiLog
@@ -265,7 +265,7 @@ closure(R)(X,Y) :- closure(R)(X,Z), R(Z,Y).
 \end{minipage}
 \end{center}
 as long as the underlying relations (the predicate symbols to which
-$R$ will be unified) are also declared as Hilog.  For example, if {\tt
+$R$ will be unified) are also declared as HiLog.  For example, if {\tt
 a/2} were a binary relation to which the {\tt closure} predicate would
 be applied, then the declaration {\tt :- hilog a.} would also need to
 be included.
@@ -274,7 +274,7 @@ be included.
   unification factoring}, which extends clause indexing methods found
 in functional programming into the logic programming framework.
 Briefly, unification factoring can offer not only complete indexing
-through non-deterministic indexing automata, but can also $factor$
+through non-deterministic indexing automata, but can also {\em factor}
 elementary unification operations.  The general technique is described
 in \cite{DRSS96}, and the XSB directives needed to use it are covered
 in Section \ref{the_compiler}.
@@ -286,10 +286,10 @@ XSB supports a sophisticated object-oriented interface called {\em
   Flora}.  {\em Flora} (\url{http://flora.sourceforge.net}) is
 available as an XSB package and is described in its own manual,
 available from the same site from which XSB was downloaded.  Another
-package, XMC \url{http://www.cs.sunysb.edu/~lmc} depends on XSB to
+package, XMC (\url{http://www.cs.sunysb.edu/~lmc}), depends on XSB to
 perform sophisticated model-checking of concurrent systems.  Within
 the XSB project, the Cold Dead Fish package supports maintenance of,
-and reasoning over ontologies; xsbdoc supports literate programming in
+and reasoning over, ontologies; xsbdoc supports literate programming in
 XSB, and XASP provides an interface to Smodels to support Answer Set
 programming.  XSB packages also support Perl-style pattern matching
 and POSIX-style pattern matching.  In addition, experimental
@@ -305,7 +305,7 @@ input arguments, {\tt -} to denote output arguments, {\tt ?} for
 arguments that may be either input or output and {\tt \#} for
 arguments that are both input and output (can be changed by the
 procedure).  See Section \ref{mode_declarations} for more details.
-\index{notational conventions}.  Also, the manual uses UNIX syntax for
+\index{notational conventions}  Also, the manual uses UNIX syntax for
 files and directories except when it specifically addresses other
 operating systems such as Windows.
 
@@ -324,7 +324,7 @@ will try to be as upward-compatible as possible. We would also like to
 hear from experienced users of our system about features they would
 like us to include.  We do try to accommodate serious users of XSB
 whenever we can.  Finally, we must mention that the use of
-undocumented features is not supported, and at the user's own risk.
+undocumented features is not supported, and is at the user's own risk.
 
 
 
