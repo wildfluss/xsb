@@ -188,15 +188,25 @@ static int xsbfd_gc_compare_size_t(const void *left, const void *right)
 static void randomize_data(size_t *data, size_t size)
 {
   size_t i,j;
-
+#ifdef MULTI_THREAD
+  /* Keep the shuffle independent of other threads and of Prolog's RNG. */
+  uint32_t state = 1;
+#endif
   for (i=0; i<size; i++) {
+#ifdef MULTI_THREAD
+    state ^= state << 13;
+    state ^= state >> 17;
+    state ^= state << 5;
+    j = state % size;
+#else
     j = (size_t) rand()*(size-1)/RAND_MAX;
+#endif
     mem_swap((data+i), (data+j));
   }
 }
 #endif
 
-static void sort_buffer(size_t *indata, size_t insize)
+static void sort_buffer(CTXTdeclc size_t *indata, size_t insize)
 {
 #ifdef XSBFD_GC_QSORT
   qsort(indata, insize + 1, sizeof(size_t), xsbfd_gc_compare_size_t);
@@ -208,7 +218,7 @@ static void sort_buffer(size_t *indata, size_t insize)
   size_t size_stack[4000];
   int stack_index=0;
   Integer leftsize;
-#ifdef GC_PROFILE
+#ifdef XSB_HEAP_GC_PROFILE
   size_t begin_sorting, end_sorting;
 #endif
   
@@ -216,8 +226,8 @@ static void sort_buffer(size_t *indata, size_t insize)
   randomize_data(indata,insize);
 #endif
 
-#ifdef GC_PROFILE
-  if (verbose_gc)
+#ifdef XSB_HEAP_GC_PROFILE
+  if (gc_profile.verbose_gc)
     begin_sorting = cpu_time();
 #endif
   push_sort_stack(indata,insize);
@@ -264,8 +274,8 @@ static void sort_buffer(size_t *indata, size_t insize)
       push_sort_stack(right,(size-leftsize));
 
   } 
-#ifdef GC_PROFILE
-  if (verbose_gc) {
+#ifdef XSB_HEAP_GC_PROFILE
+  if (gc_profile.verbose_gc) {
     end_sorting = cpu_time();
     fprintf(stddbg,"{GC} Sorting took %f ms.\n", (double)
 	    (end_sorting - begin_sorting)*1000/CLOCKS_PER_SEC);
@@ -370,13 +380,13 @@ static CPtr slide_heap(CTXTdeclc size_t num_marked)
 #ifdef INDIRECTION_SLIDE
     if (slide_buffering) {
       size_t i;
-#ifdef GC_PROFILE
-      if (verbose_gc) {
+#ifdef XSB_HEAP_GC_PROFILE
+      if (gc_profile.verbose_gc) {
 	fprintf(stddbg,"{GC} Using Fast-Slide scheme.\n");
       }
 #endif
       /* sort the buffer */
-      sort_buffer((size_t *)slide_buf, slide_top-1);
+      sort_buffer(CTXTc (size_t *)slide_buf, slide_top-1);
 
       /* upwards phase */
       for (i=slide_top; i > 0; i--) {
@@ -396,8 +406,8 @@ static CPtr slide_heap(CTXTdeclc size_t num_marked)
 	destination--;
       }
     } else {
-#ifdef GC_PROFILE
-      if (verbose_gc && pflags[GARBAGE_COLLECT]==INDIRECTION_SLIDE_GC)
+#ifdef XSB_HEAP_GC_PROFILE
+      if (gc_profile.verbose_gc && pflags[GARBAGE_COLLECT]==INDIRECTION_SLIDE_GC)
 	fprintf(stddbg,"{GC} Giving up Fast-Slide scheme.\n");
 #endif
 #endif /* INDIRECTION_SLIDE */

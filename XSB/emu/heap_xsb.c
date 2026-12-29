@@ -132,6 +132,7 @@ unmarking marked strings.
 #include <string.h>
 #include <stdlib.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <sys/stat.h>
 
 /* Take care of the time.h business */
@@ -177,23 +178,15 @@ unmarking marked strings.
 static float mark_threshold = 0.9F;
 #endif
 
-#ifdef DEBUG_VM
-#define GC_PROFILE
+#ifdef XSB_HEAP_GC_PROFILE
+
+#ifdef MULTI_THREAD
+#define gc_profile (th->_heap_gc_profile)
+#define heap_early_reset (th->_heap_early_reset)
+#define ls_early_reset (th->_ls_early_reset)
+#else
+static struct heap_gc_profile gc_profile;
 #endif
-
-#ifdef GC_PROFILE
-
-static char count_chains=0, examine_data=0, verbose_gc=0;
-size_t chains[64];
-size_t tag_examined[9];
-size_t deep_mark;
-size_t current_mark;
-size_t old_gens;
-size_t current_gen;
-CPtr start_hbreg;
-size_t functor;
-size_t chain_from_ls;
-size_t active_cps, frozen_cps;
 void print_cpf_pred(CPtr cpf);
 
 #endif /* GC_PROFILE */
@@ -206,11 +199,11 @@ extern void mark_nonheap_strings(CTXTdecl);
 
 /* to choose between copying or sliding collector:
    its value is determined based on the the value of pflags[GARBAGE_COLLECT] */
-static xsbBool slide;
 #ifdef MULTI_THREAD
-/* The collector's mode, early-reset counters and profiling state are shared.
-   Keep collectors serialized without making queue holders wait on lifecycle. */
-static pthread_mutex_t heap_gc_mutex = PTHREAD_MUTEX_INITIALIZER;
+#define slide (th->_gc_slide)
+#define printnum (th->_gc_dump_number)
+#else
+static xsbBool slide;
 #endif
 
 #ifdef GC
@@ -224,6 +217,7 @@ static const int fragmentation_only = 0;
 /* #define EARLY_RESET 1 */
 
 
+#ifndef MULTI_THREAD
 /* expresses how often early reset of a trailed heap cell occurs */
 static int heap_early_reset;
 
@@ -233,6 +227,7 @@ static int ls_early_reset;
 
 /* ways to count gc and control the output during a gc */
 static int printnum = 0 ;
+#endif
 
 #ifdef DEBUG_VERBOSE
 static int print_at = 0 ; /* at the print_at-th gc, the stacks are printed */
@@ -669,7 +664,6 @@ int gc_heap(CTXTdeclc int arity, int ifStringGC)
   int automatic_strings = (ifStringGC == XSB_GC_STRINGS_AUTO);
 #ifdef MULTI_THREAD
   int string_gc_locked;
-  pthread_mutex_lock(&heap_gc_mutex);
   /* Message decoding can enter GC with a queue mutex held, while worker
      creation/retirement holds th_mutex before locking queues. Never wait
      for th_mutex here. Private heap GC can proceed without it; shared
@@ -683,10 +677,7 @@ int gc_heap(CTXTdeclc int arity, int ifStringGC)
     gc_strings = FALSE;
     /* Leave the shared request pending; rescanning a private heap cannot
        reclaim shared strings while another engine or lifecycle operation runs. */
-    if (automatic_strings) {
-      pthread_mutex_unlock(&heap_gc_mutex);
-      return FALSE;
-    }
+    if (automatic_strings) return FALSE;
   }
 #endif
   if (automatic_strings) ifStringGC = TRUE;
@@ -713,7 +704,9 @@ int gc_heap(CTXTdeclc int arity, int ifStringGC)
     
     if (fragmentation_only) 
       slide = FALSE;
+#if !defined(MULTI_THREAD) || defined(XSB_HEAP_GC_PROFILE)
     heap_early_reset = ls_early_reset = 0;
+#endif
     
     GC_PROFILE_START_SUMMARY;
     
@@ -782,9 +775,11 @@ int gc_heap(CTXTdeclc int arity, int ifStringGC)
       /* fragmentation is expressed as ratio not-marked/total heap in use
 	 this is internal fragmentation only.  we print marked and total,
 	 so that postprocessing can do what it wants with this info. */
+#if !defined(MULTI_THREAD) || defined(XSB_HEAP_GC_PROFILE)
       xsb_dbgmsg((LOG_GC, "marked_used_missed(%d,%d,%d,%d).",
 		 marked,hreg+1-(CPtr)glstack.low,
 		 heap_early_reset,ls_early_reset));
+#endif
 
     free_marks:
 
@@ -968,7 +963,6 @@ int gc_heap(CTXTdeclc int arity, int ifStringGC)
 
 #ifdef MULTI_THREAD
   if (string_gc_locked) pthread_mutex_unlock(&th_mutex);
-  pthread_mutex_unlock(&heap_gc_mutex);
 #endif
   return(TRUE);
 

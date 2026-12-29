@@ -127,6 +127,8 @@ static void find_and_copy_block(CTXTdeclc CPtr hp)
 	}
 	break;
       case XSB_STRUCT :
+	/* Interned terms stay in the shared intern table. */
+	if (isinternstr(q)) break;
 	addr = (CPtr)cs_val(q);
 	GCDBG("Structure pointing to %p found...\n", addr);
 	if (h_marked(addr-heap_bot)) { /* if structure not already copied */
@@ -140,6 +142,8 @@ static void find_and_copy_block(CTXTdeclc CPtr hp)
 	GCDBG("made to point to %lx\n", cell(gc_scan));
 	break;
       case XSB_LIST :
+	/* Interned terms stay in the shared intern table. */
+	if (isinternstr(q)) break;
 	addr = clref_val(q);
 	GCDBG("List %p found... \n", addr);
 	if (h_marked(addr-heap_bot)) { /* if list head not already copied */
@@ -217,7 +221,9 @@ static CPtr copy_heap(CTXTdeclc size_t marked, CPtr begin_new_h, CPtr end_new_h,
     int  tag; 
     Cell contents;
 
+#ifndef MULTI_THREAD
     printf("garbage collection: copying\n");
+#endif
     gc_offset = heap_bot-begin_new_h;
     gc_scan = gc_next = begin_new_h;
 

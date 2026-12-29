@@ -25,6 +25,7 @@
 #ifndef __CONTEXT_H__
 #define __CONTEXT_H__
 
+#include <stddef.h>
 #include "cell_def_xsb.h"
 #include "basictypes.h"
 #include "basicdefs.h"
@@ -107,6 +108,22 @@ typedef struct Message_Queue_Cell {
   MQ_Cell_Ptr          prev;
   int                  size;
 } MQ_Cell;
+
+/* MT builds include per-cell collector diagnostics only on request. */
+#if (defined(MULTI_THREAD) && defined(MT_ANALYZE)) || \
+    (!defined(MULTI_THREAD) && (defined(DEBUG_VM) || defined(GC_PROFILE)))
+#define XSB_HEAP_GC_PROFILE
+#endif
+
+#ifdef XSB_HEAP_GC_PROFILE
+struct heap_gc_profile {
+  char count_chains, examine_data, verbose_gc;
+  size_t chains[64], tag_examined[9];
+  size_t deep_mark, current_mark, old_gens, current_gen;
+  CPtr start_hbreg;
+  size_t functor, chain_from_ls, active_cps, frozen_cps;
+};
+#endif
 
 #define MAX_RETRACTED_CLAUSES   20
 
@@ -592,6 +609,12 @@ int _native_cleanup_running;
   UInteger _assert_gc_count;
   UInteger _retract_gc_count;
   int _garbage_collecting, _till_forced_string_gc, _num_gc_pending_chain;
+  xsbBool _gc_slide;
+  int _gc_dump_number;
+#ifdef XSB_HEAP_GC_PROFILE
+  int _heap_early_reset, _ls_early_reset;
+  struct heap_gc_profile _heap_gc_profile;
+#endif
 
 } ;
 
