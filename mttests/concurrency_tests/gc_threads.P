@@ -31,6 +31,26 @@ deep_lists(0,[],[]) :- !.
 deep_lists(N,[item(A)|As],[item(B)|Bs]) :-
     Next is N-1, deep_terms(12,A,B), deep_lists(Next,As,Bs).
 worker(N) :- expand_heap, rounds(20,N).
+
+test_mixed_modes :-
+    xsb_flag(heap_garbage_collection,Original),
+    run_workers(6,gc_threads:mixed_mode_thread),
+    must(xsb_flag(heap_garbage_collection,Original)).
+
+mixed_mode_thread(N) :-
+    I is N mod 3,
+    collector_mode(I,Mode),
+    set_xsb_flag(heap_garbage_collection,Mode),
+    intern_term([N,anchor],InternedList),
+    Box = live(InternedList,N),
+    worker(N),
+    must(Box == live([N,anchor],N)),
+    must(xsb_flag(heap_garbage_collection,Mode)).
+
+collector_mode(0,copying).
+collector_mode(1,sliding).
+collector_mode(2,indirection).
+
 rounds(0,_) :- !.
 rounds(I,N) :-
     retained(N,List), must(length(List,6000)),

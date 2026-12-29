@@ -1,3 +1,7 @@
+# macOS Finder metadata
+.DS_Store
+.DS_STORE
+
 XSB/*.tmp
 XSB/.xsb
 XSB/admin/windows/*.exe

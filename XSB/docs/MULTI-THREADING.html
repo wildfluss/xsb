@@ -30,6 +30,9 @@ code { font-size: .93em; }
 <li>For a handler or cleanup discrepancy, run the <code>attv_tests</code> group in both engines and check the event sequence, including how many times cleanup ran. For a worker-only failure, run the focused shell script with the absolute path to the MT executable. It also tests pending chains through all three collectors. <a href="../../xsbtests/attv_tests/pending_root_cleanup.P">Expected event sequence</a> · <a href="../../mttests/concurrency_tests/test_heap_gc.sh">MT test runner</a>.</li>
 </ol>
 <p>During validation of the private port, the relocation and cleanup checks passed in ST and MT. The full ST suite passed its enabled tests. The root-only and combined MT builds had the same 14 failing <code>xsbtests</code> names and the same 15 legacy <code>mttests</code> mismatches as the pre-change control. For a later failure, compare its actual output with the control under the conditions that reproduce it.</p>
+<h2>Concurrent collection of private heaps</h2>
+<p>Each thread can collect its own heap using copying, sliding, or indirection. XSB takes <code>th_mutex</code> before reclaiming shared strings and interned terms and holds it through reclamation. It defers that work if another thread exists or if it cannot acquire the mutex immediately.</p>
+<p>The normal MT build maintains the usual heap collection statistics. Build with <code>MT_ANALYZE</code> to include detailed counts of marked cells and reference chains. Each thread keeps its own counts. The mixed-mode regression runs all three collectors concurrently and checks live bindings, interned terms, and tabled answers after collection. <a href="../../mttests/concurrency_tests/gc_threads.P">Regression test</a>.</p>
 </main>
 </body>
 </html>

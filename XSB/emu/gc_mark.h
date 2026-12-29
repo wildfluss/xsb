@@ -50,13 +50,13 @@ extern int is_interned_rec(Cell);
 #define TO_BUFFER(ptr)
 #endif
 
-#ifdef GC_PROFILE
+#ifdef XSB_HEAP_GC_PROFILE
 #define h_mark(i) \
 do { \
   CPtr cell_ptr; int place;\
   place = i;\
   cell_ptr = (CPtr) heap_bot + place;\
-  inspect_ptr(cell_ptr);  \
+  inspect_ptr(CTXTc cell_ptr);  \
   heap_marks[place] |= MARKED;\
 } while (0)
 #else
@@ -67,7 +67,7 @@ do { \
 #define h_clear_mark(i)	   heap_marks[i] &= ~MARKED
 
 #define ls_marked(i)       (ls_marks[i])
-#ifdef GC_PROFILE
+#ifdef XSB_HEAP_GC_PROFILE
 #define ls_mark(i)         \
 do { \
   int tag, place; \
@@ -75,7 +75,7 @@ do { \
   place = i; \
   ptr = (CPtr) ls_top + place; \
   tag = cell_tag(*ptr); \
-  inspect_chain(ptr); \
+  inspect_chain(CTXTc ptr); \
   ls_marks[place] |= MARKED; \
 } while (0)
 #else
@@ -624,7 +624,9 @@ inline static size_t mark_trail_section(CTXTdeclc CPtr begintr, CPtr endtr)
 		  bld_free(trailed_cell) ; /* early reset */
 		
 		/* could do trail compaction now or later */
+#if !defined(MULTI_THREAD) || defined(XSB_HEAP_GC_PROFILE)
 		ls_early_reset++;
+#endif
 	      }
 #else
 	      { ls_mark(i) ;
@@ -765,10 +767,10 @@ restart:
 
       e = cp_ereg(b) ;
       cp = cp_cpreg(b) ;
-#if defined(GC_PROFILE) && defined(CP_DEBUG)
-      if (examine_data) {
+#if defined(XSB_HEAP_GC_PROFILE) && defined(CP_DEBUG)
+      if (gc_profile.examine_data) {
 	print_cpf_pred(b);
-	active_cps++;
+	gc_profile.active_cps++;
       }
 #endif
       if (first_time) {

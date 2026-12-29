@@ -1296,6 +1296,12 @@ void init_thread_structures(CTXTdecl)
   th->_gc_strings = FALSE;
   th->_garbage_collecting = FALSE;
   th->_till_forced_string_gc = 1;
+  th->_gc_slide = FALSE;
+  th->_gc_dump_number = 0;
+#ifdef XSB_HEAP_GC_PROFILE
+  th->_heap_early_reset = th->_ls_early_reset = 0;
+  memset(&th->_heap_gc_profile, 0, sizeof(th->_heap_gc_profile));
+#endif
   th->_SL_header = NULL;
   th->_SL_max_level = 0;
 

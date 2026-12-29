@@ -144,17 +144,29 @@ static void print_cell(CTXTdeclc FILE *where, CPtr cell_ptr, int fromwhere)
     }
 } /* print_cell */
 
+/* Keep dumps from different threads distinct while retaining the main
+   thread's usual filenames.  All files in one dump use the same number. */
+static void gc_dump_filename(CTXTdeclc char *buf, const char *stack, int add)
+{
+#ifdef MULTI_THREAD
+  if (xsb_thread_id != 0)
+    sprintf(buf, "%s%d.thread%" Intfmt, stack, printnum, xsb_thread_id);
+  else
+#endif
+    sprintf(buf, "%s%d", stack, printnum);
+  printnum += add;
+}
+
 void print_heap(CTXTdeclc int start, int end, int add)
 {
   CPtr startp, endp ;
   char buf[100] ;
   FILE *where ;
 
-  sprintf(buf,"HEAP%d",printnum) ;
-  printnum += add ;
+  gc_dump_filename(CTXTc buf,"HEAP",add);
   where = fopen(buf,"w") ;
   if (! where)
-    { xsb_dbgmsg((LOG_GC,"could not open HEAP%d",printnum));
+    { xsb_dbgmsg((LOG_GC,"could not open %s",buf));
       return;
     }
   stack_boundaries ;
@@ -180,11 +192,10 @@ void print_ls(CTXTdeclc int add)
   int start ;
   FILE *where ;
 
-  sprintf(buf,"LS%d",printnum) ;
-  printnum += add ;
+  gc_dump_filename(CTXTc buf,"LS",add);
   where = fopen(buf,"w") ;
   if (! where)
-    { xsb_dbgmsg((LOG_GC,"could not open LS%d", printnum));
+    { xsb_dbgmsg((LOG_GC,"could not open %s",buf));
       return;
     }
   stack_boundaries ;
@@ -209,11 +220,10 @@ void print_cp(CTXTdeclc int add)
   int  start ;
   FILE *where ;
 
-  sprintf(buf,"CP%d",printnum) ;
-  printnum += add ;
+  gc_dump_filename(CTXTc buf,"CP",add);
   where = fopen(buf,"w") ;
   if (! where)
-    { xsb_dbgmsg((LOG_GC, "could not open CP%d", printnum));
+    { xsb_dbgmsg((LOG_GC, "could not open %s",buf));
       return;
     }
   stack_boundaries ;
@@ -239,11 +249,10 @@ void print_tr(CTXTdeclc int add)
   FILE *where ;
   char buf[100] ;
 
-  sprintf(buf,"TRAIL%d",printnum) ;
-  printnum += add ;
+  gc_dump_filename(CTXTc buf,"TRAIL",add);
   where = fopen(buf,"w") ;
   if (! where)
-    { xsb_dbgmsg((LOG_GC, "could not open TRAIL%d",printnum));
+    { xsb_dbgmsg((LOG_GC, "could not open %s",buf));
       return;
     }
   stack_boundaries ;
@@ -291,11 +300,10 @@ void print_regs(CTXTdeclc int a, int add)
   FILE *where ;
   char buf[100] ;                                                         
 
-  sprintf(buf,"REGS%d",printnum) ;                                       
-  printnum += add ;
+  gc_dump_filename(CTXTc buf,"REGS",add);
   where = fopen(buf,"w") ;
   if (! where)
-    { xsb_dbgmsg((LOG_GC, "could not open REGS%d",printnum));
+    { xsb_dbgmsg((LOG_GC, "could not open %s",buf));
       return;
     }
   stack_boundaries ;      
