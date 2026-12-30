@@ -71,6 +71,21 @@ class JanusLifecycleTests(unittest.TestCase):
         self.check_named_answer(first, [3, 1, 3])
         self.check_named_answer(second, [2, 4])
 
+    def test_apply_iterator_ownership(self):
+        self.janus.consult("positional_test", """
+            row_for(key,[3,1,3]).
+            row_for(key,[2,4]).
+            row_for(key,[5]).
+        """)
+        query = self.janus.apply("usermod", "row_for", "key")
+        first = next(query)
+        second = next(query)
+        query.close()
+        for row, expected in ((first, [3, 1, 3]), (second, [2, 4])):
+            self.assertEqual(list(row), ["truth", "return"])
+            self.assertIs(row["truth"], True)
+            self.check_answer_list(row, "return", expected)
+
     def test_legacy_next_shape(self):
         query = self.janus.query("janus_lifecycle:plain_answers(X)")
         self.assertEqual(query.next(), {"X": 1})

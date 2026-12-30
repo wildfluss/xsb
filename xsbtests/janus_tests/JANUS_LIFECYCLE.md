@@ -61,6 +61,12 @@ value after inserting them into the answer dictionary. A failed conversion
 discards the partial row. Closing the query preserves the conversion error.
 The tests compare reference counts after removing a binding from the row.
 
+### Positional answers
+
+`apply()` keeps the returned object in the row under `return` and releases
+its temporary reference. Both the first and later answers must contain a
+complete row. An earlier row remains valid after advancing the iterator.
+
 ### Closing a query
 
 An iterator returned by `query()` or `apply()` now closes its Prolog query
